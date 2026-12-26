@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "owc-trainer"
+version = "0.1.0"
+description = "오버워치 해설 모델 학습 프로그램"
+requires-python = ">=3.11"
+dependencies = [
+  "owc-core",
+  "torch>=2.6",
+  "onnx>=1.17",
+  "onnxscript>=0.2",
+  "faster-whisper>=1.1",
+  "transformers>=5.0",
+  "peft>=0.14",
+  "accelerate>=1.2",
+  "datasets>=3.2",
+  "modal>=1.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["owc_trainer*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -p no:cacheprovider -m 'not gpu'"
+markers = ["gpu: GPU를 쓰는 시험"]

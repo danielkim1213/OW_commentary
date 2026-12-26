@@ -1,0 +1,50 @@
+# Claude 설정
+.claude/
+.claude.json
+.claudeignore
+.mcp.json
+.worktreeinclude
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+
+# 개인 설정
+.vscode/
+.idea/
+.env
+.env.*
+*.key
+*.pem
+
+# 파이썬 부산물
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# 비공개 자료는 이 폴더 밖(OW_commentary_data)에 둔다.
+# 실수로 들어와도 올라가지 않게 한 번 더 막는다.
+OW_commentary_data/
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.avi
+*.wav
+*.m4a
+*.mp3
+*.srt
+*.vtt
+*.gguf
+*.safetensors
+*.onnx
+*.pt
+*.pth
+*.owcpkg
+*.sqlite
+*.db
