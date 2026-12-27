@@ -9,7 +9,7 @@ from bisect import bisect_left, bisect_right
 from functools import lru_cache
 
 from owc_core.heroes import HeroTable, default_table
-from owc_core.schema import AnalysisResult, Event, EventType, SegmentKind, Side, StatusKind, ViewKind, side_of
+from owc_core.schema import AnalysisResult, Event, EventType, SegmentKind, Side, SkillUse, StatusKind, ViewKind, side_of
 from owc_core.ui import theme
 from owc_core.ui.player import format_time
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
@@ -299,7 +299,8 @@ class Timeline(QWidget):
         self._names(p)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(theme.TEXT))
-        for u in r.skills:
+        # 열 명의 기록이 모두 있으면 점이 빽빽해 뜻이 없다. 이 영상의 시점 선수 것만 찍는다
+        for u in self._seen_uses():
             p.drawEllipse(QPointF(self.x_of(u.t), VIEW[0] + VIEW[1] + 2), 1.6, 1.6)
 
         for x in r.statuses or []:
@@ -315,6 +316,10 @@ class Timeline(QWidget):
             if y is not None:
                 p.drawPixmap(QPointF(self.x_of(e.t) - STAMP / 2, y - STAMP / 2), stamp(e.type, team_color(e.side), ratio, theme.DARK))
         p.end()
+
+    def _seen_uses(self) -> list[SkillUse]:
+        r = self._r
+        return [u for u in r.skills if u.skill is None or (v := r.view_at(u.t)) and v.pov == u.slot]
 
     def _names(self, p: QPainter) -> None:
         """시점 줄의 선수 이름. 컷으로 잘게 나뉜 같은 선수의 시점은 이어서 한 번만 쓴다."""
@@ -374,8 +379,8 @@ class Timeline(QWidget):
                 held = sorted(sorted(held, key=lambda u: abs((u.start + u.end) / 2 - t))[:4], key=lambda u: u.start)
                 lines += [f"{format_time(u.start)} {status_text(r, u, self._table)}" for u in held]
         if y < SEGMENT[0]:
-            used = sorted(sorted((u for u in r.skills if abs(u.t - t) <= reach / 2), key=lambda u: abs(u.t - t))[:4], key=lambda u: u.t)
-            lines += [f"{format_time(u.t)} {player(r, u.t, u.slot, self._table)} {'왼쪽' if u.tile == 0 else '오른쪽'} 스킬 사용" for u in used]
+            used = sorted(sorted((u for u in self._seen_uses() if abs(u.t - t) <= reach / 2), key=lambda u: abs(u.t - t))[:4], key=lambda u: u.t)
+            lines += [f"{format_time(u.t)} {player(r, u.t, u.slot, self._table)} {u.name or ('왼쪽 스킬' if u.tile == 0 else '오른쪽 스킬')} 사용" for u in used]
         return "\n".join(lines)
 
     def mouseMoveEvent(self, e) -> None:  # noqa: N802

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .barlag import BarLag
 from .heroes import default_table
 from .hud.healthbar import FULL, HP_PER_BLOCK, Level, bar_pixels, is_down, read_level, snap, split, with_over, without_background
 from .hud.layout import HudFit, load_profile
@@ -54,6 +55,10 @@ class QuickRead:
     """보고 있는 선수의 스킬 칸."""
     marks: list[Mark | None] = field(default_factory=lambda: [None] * SLOTS)
     """기절, 수면, 치유 차단 표시. 안 보이는 칸은 None."""
+    pov_hp: tuple[int, int] | None = None
+    """보고 있는 선수의 화면에 적힌 체력."""
+    charge: int | None = None
+    """화면 가운데에 적힌 레일건 충전량."""
 
 
 def read_quick(t: float, frame: np.ndarray, fit: HudFit) -> QuickRead:
@@ -110,9 +115,9 @@ def steady_kinds(frames: list[FrameState]) -> list[FrameState]:
     return out
 
 
-def health_track(reads: list[FrameRead], quick: list[QuickRead], frames: list[FrameState], hz: float) -> HealthTrack:
+def health_track(reads: list[FrameRead], quick: list[QuickRead], frames: list[FrameState], hz: float, lag: BarLag | None = None) -> HealthTrack:
     """reads와 frames는 같은 순서의 같은 화면이다. quick은 시간 순서여야 한다."""
-    slots = [_Line(hz) for _ in range(SLOTS)]
+    slots = [_Line(hz, lag) for _ in range(SLOTS)]
     edges = find_edges(frames)
     q = 0
     for i, now in enumerate(frames):
@@ -219,8 +224,9 @@ def _values(ra: FrameRead, rb: FrameRead, a: FrameState, b: FrameState, s: int, 
 class _Line:
     """선수 한 명의 체력. 이어지는 동안 모아 두었다가 끊길 때 다듬는다."""
 
-    def __init__(self, hz: float):
+    def __init__(self, hz: float, lag: BarLag | None = None):
         self.hz = hz
+        self.lag = lag if hz == HEALTH_HZ else None  # 이 간격으로만 가르쳤다
         self.out = HealthSlot()
         self._t: list[float] = []
         self._v: list[float] = []
@@ -248,7 +254,12 @@ class _Line:
     def _flush(self) -> None:
         fixed = [bool(e and v and not p[2] and on_edges(v, p[0], p[1], e)) for v, p, e in zip(self._v, self._p, self._e)]
         half = STEADY // 2
-        for i, (t, v, p, e) in enumerate(zip(self._t, _calm(self._t, self._v, self._sure), _steady(self._p), self._e)):
+        values, pools = _calm(self._t, self._v, self._sure), _steady(self._p)
+        if self.lag and values:
+            ticks = np.array([int(t * self.hz + 1e-6) for t in self._t])
+            fixed_v = self.lag.fix(ticks, np.array(self._v), np.array(values), np.array([p[3] for p in pools]))
+            values = [v if i in self._sure else float(x) for i, (v, x) in enumerate(zip(values, fixed_v))]
+        for i, (t, v, p, e) in enumerate(zip(self._t, values, pools, self._e)):
             around = fixed[max(i - half, 0) : i + half + 1]
             if e and not p[2] and sum(around) * 2 > len(around):
                 p = (*by_edges(v, e), 0.0, p[3])

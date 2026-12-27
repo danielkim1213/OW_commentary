@@ -1,0 +1,21 @@
+{
+  "note": "스킬 칸에는 있지만 공식 영웅 소개에 그림이 없어 알아보지 못하는 스킬의 이름. 영웅마다 하나뿐이라 그림을 모르는 칸이면 이것이다. antiheal은 치유를 막을 수 있는 영웅. 패치로 바뀌면 이 파일만 고친다.",
+  "names": {
+    "reaper": "긴박한 방아쇠",
+    "junker-queen": "톱니칼",
+    "emre": "사이펀 블라스터",
+    "sojourn": "레일건 강한 사격",
+    "lucio": "분위기 전환!",
+    "doctrine": "주입된 영겁의 홀"
+  },
+  "antiheal": ["ana", "junker-queen"],
+  "waits_note": "재사용 대기시간이 언제부터 도는가. end는 끝나거나 취소해야 도는 스킬, 숫자는 쓰는 중에도 도는 스킬이며 누르고 몇 초 뒤부터 도는지. 2026-12-27에 열 명의 화면에서 재었다(돌아온 때에서 대기시간을 뺀 값). 여기 없는 것은 켜진 시간이 짧거나 아직 못 잰 것이고 끝날 때부터 도는 것으로 본다.",
+  "waits": {
+    "dva__2": "end", "dva__3": "end", "genji__1": "end", "emre__x": "end", "doctrine__3": "end", "brigitte__3": "end",
+    "hanzo__1": "end", "junker-queen__1": "end", "junker-queen__x": "end", "juno__1": "end", "juno__4": "end", "lucio__2": "end",
+    "mauga__0": "end", "moira__2": "end", "reaper__1": "end", "reaper__2": "end", "shion__1": "end", "shion__2": "end",
+    "sojourn__1": "end", "widowmaker__1": "end", "widowmaker__2": "end",
+    "doctrine__2": 0.2, "hazard__2": 0.0, "hazard__3": 0.2, "mauga__1": 0.2, "junker-queen__2": 0.0, "shion__3": 0.0,
+    "kiriko__3": 0.4, "pharah__2": 0.65, "juno__3": 0.5, "dva__4": 1.15, "dva__p3": 2.9
+  }
+}

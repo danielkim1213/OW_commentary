@@ -11,6 +11,7 @@ from pathlib import Path
 
 from owc_core.paths import DataDirError, sub
 from owc_core.ui import theme
+from owc_core.ui.appicon import own_taskbar
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from .store import Store
@@ -30,6 +31,7 @@ def start_log() -> Path:
 
 
 def main() -> int:
+    own_taskbar("OWCommentary.Trainer")
     app = QApplication.instance() or QApplication(sys.argv)
     app.setApplicationName("오버워치 해설 학습")
     look.apply(app)

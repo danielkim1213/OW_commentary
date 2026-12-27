@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from owc_core.fixtures import scenario as sc
-from owc_core.hud.healthbar import BarReading
+from owc_core.hud.healthbar import BarReading, Level
 from owc_core.hud.reader import FrameRead, SlotRead
 from owc_core.schema import CenterState, EventType, SegmentKind, Side, ViewKind, ViewSpan
 from owc_core.timeline import find_events, find_segments
@@ -174,3 +174,52 @@ def test_fight_goes_on_after_a_short_break(monkeypatch):
     monkeypatch.setattr("owc_core.timeline._fights", lambda *_: [(10.0, 30.0)])
     _, segments = find_segments([], [], [ViewSpan(start=15, end=18, kind=ViewKind.NO_GAME)], 40.0)
     assert [(s.start, s.end) for s in segments if s.kind is SegmentKind.FIGHT] == [(10, 15), (18, 30)]
+
+
+def test_flash_on_a_dead_portrait_is_not_a_second_death():
+    """이름칸이 한 장만 밝아져도 체력이 안 보이면 계속 죽어 있는 것이다."""
+    def edit(i, r):
+        if 8 <= i < 24:
+            r.slots[1].bar, r.slots[1].down = BarReading(None if i != 14 else 0.0, None), i != 14
+    tr = settle(reads(40, edit=edit), 20.0)
+    assert [(e.type, e.t) for e in find_events(tr.frames, tr.swaps)] == [(EventType.DEATH, 4.0), (EventType.RESPAWN, 12.0)]
+
+
+def test_flash_read_as_armor_is_not_a_second_death():
+    """번쩍임이 방어구처럼 읽혀도, 방어구가 없는 영웅이면 체력이 보인 것이 아니다."""
+    fake = BarReading(0.4, 175, armor=0.4, level=Level(0.4, (0.0, 0.4, 0.4)))
+    def edit(i, r):
+        r.slots[1].hero = "tracer"
+        if 8 <= i < 24:
+            r.slots[1].bar, r.slots[1].down = fake if i == 14 else BarReading(None, None), i != 14
+    tr = settle(reads(40, edit=edit), 20.0)
+    assert [(e.type, e.t) for e in find_events(tr.frames, tr.swaps)] == [(EventType.DEATH, 4.0), (EventType.RESPAWN, 12.0)]
+
+
+def test_clock_digit_misread_for_ten_seconds():
+    """4:59를 4:39로 읽는 일이 십의 자리가 바뀔 때까지 이어진다."""
+    true = [(float(i), 310.0 - i) for i in range(40)]
+    bad = [(t, v - 20 if 290 <= v < 300 else v) for t, v in true]
+    assert _clock(bad) == [v for _, v in true]
+    # 되감았다 돌아온 것처럼 다른 글자까지 달라진 것은 그대로 둔다
+    assert _clock([(t, v - 33 if 290 <= v < 300 else v) for t, v in true])[15] == 262.0
+
+
+def test_payload_score():
+    def edit(i, r):
+        r.score = (0, 1 if i < 20 else 2) if i % 2 == 0 and i not in (6, 26) else (None, 3) if i == 26 else (None, None)
+    tr = settle(reads(40, edit=edit), 20.0)
+    got = [(f.center.score_left, f.center.score_right) for f in tr.frames]
+    assert set(got) == {(0, 1), (0, 2)} and got[26] == (0, 2)
+    (e,) = [e for e in find_events(tr.frames, tr.swaps) if e.type is EventType.SCORE]
+    assert e.data == {"left": 0, "right": 2} and e.t == pytest.approx(10, abs=1.5)
+
+
+def test_dimmed_using_mark_is_not_a_full_ultimate():
+    """궁극기를 쓰다 죽으면 어두워진 그림이 '준비 완료'로 읽힌다. 다시 찬 것으로 보면 한 번 더 쓴 것이 된다."""
+    v = [100, 100, 0, 0, 0, None, 100, None, 100, 0, 0, 1]
+    on = [False, False, True, True, True] + [False] * 7
+    got, using = _ult(v, on, set())
+    assert got == [100, 100, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] and using == [False] * 2 + [True] * 7 + [False] * 3
+    # 진짜로 다시 찬 것은 그대로다
+    assert _ult([100, 0, 0, 50, 100, 100, 0], [False, True, False, False, False, False, False], set())[0] == [100, 0, 0, 50, 100, 100, 0]

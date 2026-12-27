@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from owc_core.commentary.prompt import PROMPT_VERSION
-from owc_core.package import LlmInfo, Package, publish
+from owc_core.package import ALWAYS, LlmInfo, Package, publish
 from owc_core.paths import base_models_dir
 from owc_core.schema import write_text_atomic
 
@@ -158,6 +158,9 @@ def release(
         if c:
             files[role] = c.path
             metrics |= c.metrics
+    for role in ALWAYS:
+        if part := next(iter(list_parts(role)), None):
+            files[role] = part.path
     if llm and llm.mmproj:
         files["mmproj"] = llm.mmproj
     try:

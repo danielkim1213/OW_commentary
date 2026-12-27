@@ -8,6 +8,7 @@ from logging.handlers import RotatingFileHandler
 
 from owc_core.paths import DataDirError, sub
 from owc_core.ui import theme
+from owc_core.ui.appicon import own_taskbar
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -37,6 +38,7 @@ def _keep_log() -> Oops:
 
 
 def main() -> int:
+    own_taskbar("OWCommentary.Client")
     app = QApplication(sys.argv)
     app.setApplicationName("오버워치 해설")
     look.wear(app)

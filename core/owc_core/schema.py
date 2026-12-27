@@ -424,6 +424,46 @@ class HealthSlot(Base):
         return self
 
 
+class _Changes(Base):
+    """값이 바뀐 때만 적는 기록. at은 초이고 늘 커진다."""
+
+    at: list[float] = Field(default_factory=list)
+
+    def _find(self, t: float) -> int:
+        return bisect_right(self.at, t) - 1
+
+
+class ValueLine(_Changes):
+    """화면에 적힌 숫자 하나의 기록."""
+
+    value: list[int] = Field(default_factory=list)
+    """그때부터의 값. 모르면 -1."""
+
+    def get(self, t: float) -> int | None:
+        k = self._find(t)
+        return self.value[k] if k >= 0 and self.value[k] >= 0 else None
+
+
+class HealthLine(_Changes):
+    """1인칭 화면 왼쪽 아래에 적힌 체력의 기록."""
+
+    now: list[int] = Field(default_factory=list)
+    """그때부터의 체력. 모르면 -1."""
+    full: list[int] = Field(default_factory=list)
+
+    def get(self, t: float) -> tuple[int, int] | None:
+        k = self._find(t)
+        return (self.now[k], self.full[k]) if k >= 0 and self.now[k] >= 0 else None
+
+
+class WeaponCharge(ValueLine):
+    """무기에 모인 충전량. 지금은 소전의 레일건뿐이다(0~100, 궁극기를 쓰는 동안 150까지)."""
+
+    slot: int = Field(ge=0, lt=SLOTS)
+    hero: str
+    name: str
+
+
 class StatusSpan(Base):
     """선수가 기절하거나 잠들었거나 치유를 받지 못하거나 강화된 동안."""
 
@@ -436,14 +476,65 @@ class StatusSpan(Base):
 
 
 class SkillUse(Base):
-    """1인칭으로 보고 있던 선수가 스킬을 쓴 때."""
+    """선수가 스킬을 쓴 때. 한 시점만 분석한 결과에는 1인칭으로 보고 있던 선수의 칸과 재사용 대기시간만 있다."""
 
     t: float = Field(ge=0)
     slot: int = Field(ge=0, lt=SLOTS)
-    tile: int = Field(ge=0)
-    """화면 오른쪽 아래 스킬 칸. 왼쪽부터 0."""
-    cooldown: float = Field(gt=0)
+    tile: int | None = Field(None, ge=0)
+    """화면 오른쪽 아래 스킬 칸. 왼쪽부터 0. 이름을 알면 비워 둔다."""
+    cooldown: float | None = Field(None, gt=0)
     """어림한 재사용 대기시간(초)."""
+    hero: str | None = None
+    skill: str | None = None
+    """'영웅__번호'."""
+    name: str | None = None
+    until: float | None = None
+    """켜 두는 스킬이 꺼진 때."""
+    back: float | None = None
+    """다시 쓸 수 있게 된 때."""
+    left: int | None = None
+    """충전식이면 쓰고 난 뒤 남은 횟수."""
+    gains: list[float] = Field(default_factory=list)
+    """충전식이면 다음에 쓰기 전까지 횟수가 하나씩 늘어난 때."""
+    moves: list[tuple[float, float]] = Field(default_factory=list)
+    """맞히면 줄어드는 특전이나 여우길로 대기시간이 도중에 줄었으면 (그때부터, 끝나는 때)들."""
+
+
+class KitSkill(Base):
+    """영웅의 스킬 칸에 보인 스킬. 한 번도 쓰지 않은 것도 있다."""
+
+    hero: str
+    skill: str
+    """'영웅__번호'."""
+    name: str | None = None
+    charges: int | None = None
+    """충전식이면 다 찼을 때의 횟수."""
+
+
+class Heard(Base):
+    """이 시점의 소리에서 들린 것 같은 스킬. 누가 썼는지는 소리만으로 확실하지 않아 확률로 둔다."""
+
+    t: float = Field(ge=0)
+    skill: str
+    """'영웅__번호'."""
+    other: float = Field(ge=0, le=1)
+    """나 아닌 누군가가 썼을 확률."""
+    enemy: float = Field(ge=0, le=1)
+    """적이 썼을 확률."""
+
+
+class PerkPick(Base):
+    """선수가 특전을 고른 것."""
+
+    t: float = Field(ge=0)
+    """화면에서 처음 보인 때. 고른 때보다 조금 늦을 수 있다."""
+    slot: int = Field(ge=0, lt=SLOTS)
+    hero: str
+    perk: str
+    name: str | None = None
+    major: bool = False
+    until: float | None = None
+    """경기나 공수가 바뀌어 초기화된 때. 끝까지 남았거나 모르면 None."""
 
 
 class HealthTrack(Base):
@@ -500,6 +591,14 @@ class AnalysisResult(Base):
     events: list[Event] = Field(default_factory=list)
     skills: list[SkillUse] = Field(default_factory=list)
     """확실히 읽은 스킬 사용만. 예전에 분석한 결과에는 없다."""
+    perks: list[PerkPick] = Field(default_factory=list)
+    kits: list[KitSkill] = Field(default_factory=list)
+    charges: list[WeaponCharge] = Field(default_factory=list)
+    """무기 충전량. 그 선수의 1인칭 화면에서만 읽을 수 있다."""
+    heard: list[Heard] | None = None
+    """소리로 들린 스킬. 1인칭 모델이 적의 스킬을 어림할 때 쓴다. 소리를 듣지 않은 결과는 None."""
+    povs: int | None = Field(None, ge=1, le=SLOTS)
+    """여러 선수의 시점을 합쳐 만든 결과면 그 수. 스킬과 특전은 추론이 아니라 화면에서 읽은 값이다."""
     statuses: list[StatusSpan] | None = None
     """기절, 수면, 치유 차단. 시작한 순서대로다. 이것을 읽지 않던 때의 결과는 None."""
     killers_known: int | None = Field(None, ge=0)
@@ -524,6 +623,10 @@ class AnalysisResult(Base):
 
     def statuses_at(self, t: float, slot: int) -> list[StatusSpan]:
         return [x for x in self.statuses or [] if x.slot == slot and x.start <= t < x.end]
+
+    def charge_at(self, t: float, slot: int) -> int | None:
+        """무기 충전량. 모르거나 그런 무기가 없으면 None."""
+        return next((v for x in self.charges if x.slot == slot and (v := x.get(t)) is not None), None)
 
     def frame_at(self, t: float) -> FrameState | None:
         """t 시점이나 그 직전에 읽은 상태."""

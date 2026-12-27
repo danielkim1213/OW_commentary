@@ -14,7 +14,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 from owc_core.analyze import Cancelled, FitSpan, HudNotFound, Progress, Readers, analyze
+from owc_core.barlag import BarLag
 from owc_core.hud.layout import HudFit, load_profile
+from owc_core.hud.numbers import ChargeNumbers, HealthNumbers
 from owc_core.hud.portrait import HeroMatcher
 from owc_core.hud.ult import UltReader
 from owc_core.package import ROLE_LABEL
@@ -239,7 +241,10 @@ def newest_readers() -> str | None:
 def open_readers() -> tuple[Readers, list[str]]:
     """보관함에서 가장 최근의 인식기를 연다. 열리지 않으면 빼고, 그 사실을 알린다."""
     out, used, notes = Readers(), {}, []
-    for role, name, load in (("ult_reader", "ult", UltReader), ("hero_refs", "heroes", HeroMatcher.load)):
+    for role, name, load in (
+        ("ult_reader", "ult", UltReader), ("hero_refs", "heroes", HeroMatcher.load),
+        ("health_number", "health", HealthNumbers), ("charge_number", "charge", ChargeNumbers), ("bar_lag", "lag", BarLag.load),
+    ):
         part = next(iter(parts.list_parts(role)), None)
         if part is None:
             continue

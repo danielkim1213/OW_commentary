@@ -20,6 +20,11 @@ SAME = 0.50
 SURE = 0.63
 """같은 영웅이면 한 구간의 가운데 값은 이보다 높다. 실제 영상에서 가장 낮은 것이 0.68이었다.
 기준 그림이 없는 자리야는 브리기테와 0.59까지 비슷했다."""
+KNOWN = 0.68
+"""HeroMatcher의 점수로 이름을 믿는 기준. 조금씩 옮겨 가며 견주므로(SHIFTS) SURE보다 높다. 다른 영상에서 만든 기준 그림으로 잰
+한 구간의 가운데 값은 0.73이 가장 낮았고, 기준 그림이 없는 영웅은 0.44, 자리야와 브리기테는 0.65를 넘지 않았다."""
+SHIFTS = (-3.0, -1.5, 0.0, 1.5, 3.0)
+"""기준 그림을 옮겨 보는 화소 수. HUD 틀이 영상마다 1~2화소씩 다르게 맞아, 그대로 견주면 같은 윈스턴도 0.58까지 떨어진다."""
 MARGIN = 0.10
 GRID = (4, 3)
 WHITE = 225
@@ -51,6 +56,10 @@ def describe(crop: np.ndarray) -> np.ndarray:
     return (tiles / (np.linalg.norm(tiles) + 1e-6)).ravel()
 
 
+def _moved(crop: np.ndarray, dx: float, dy: float) -> np.ndarray:
+    return cv2.warpAffine(crop, np.float32([[1, 0, dx], [0, 1, dy]]), SIZE, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+
+
 @dataclass
 class HeroMatcher:
     keys: list[str] = field(default_factory=list)
@@ -68,8 +77,8 @@ class HeroMatcher:
         if not self.keys:
             return None, 0.0
         if self._desc is None:
-            self._desc = np.stack([describe(c) for c in self.crops])
-        s = self._desc @ desc
+            self._desc = np.stack([describe(_moved(c, x, y)) for c in self.crops for x in SHIFTS for y in SHIFTS])
+        s = (self._desc @ desc).reshape(len(self.keys), -1).max(axis=1)
         i = int(np.argmax(s))
         best, hero = float(s[i]), self.keys[i]
         rest = [float(v) for v, k in zip(s, self.keys) if k != hero]

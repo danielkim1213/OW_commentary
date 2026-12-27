@@ -7,8 +7,9 @@
 
 from __future__ import annotations
 
-from owc_core.ui import theme
+from owc_core.ui import appicon, theme
 from owc_core.ui.theme import Palette
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 EDGE = 20
@@ -136,3 +137,9 @@ QFrame[role="banner"] QPushButton:hover {{ background: {p.hover}; }}
 
 def apply(app: QApplication, mode: str = "system") -> None:
     theme.apply(app, DAY, NIGHT, sheet, mode)
+    app.setWindowIcon(app_icon())
+
+
+def app_icon() -> QIcon:
+    """작업 표시줄에 나오는 그림. 해설 프로그램과 헷갈리지 않게 이 프로그램의 보라색을 쓴다."""
+    return appicon.app_icon("graduation-cap", DAY.accent, DAY.on_accent)

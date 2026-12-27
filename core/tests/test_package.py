@@ -105,3 +105,11 @@ def test_unreadable_manifest_is_listed_as_bad(pkg, tmp_path):
     (odd / MANIFEST).mkdir(parents=True)
     good, bad = list_packages(tmp_path / "reg")
     assert [p.version for p in good] == ["demo-1"] and "odd" in bad
+
+
+def test_first_person_guesses_travel_with_the_package(tmp_path):
+    from owc_core.skillguess import SkillHabit, SkillModel
+
+    SkillModel({"ana__1": SkillHabit("수면총", 14.0, 0.1, 0.05, 0.6, (1.0, 0.0, 3.0))}).save(tmp_path / "s.json")
+    p = publish({"skill_guess": tmp_path / "s.json"}, version="a", registry=tmp_path / "r")
+    assert p.skill_guess().kit("ana") == ["ana__1"] and p.ult_guess() is None and p.readers().ear is None

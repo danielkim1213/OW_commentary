@@ -144,3 +144,57 @@ def test_kill_reaches_the_text():
     assert names[6] in text and names[1] in text and "근접 공격으로" in text and check(text, s, T) == []
     assert any("잡은 선수가 다릅니다" in x for x in check(f"{names[8]} 선수가 {names[1]} 선수를 잡았습니다.", s, T))
     assert ro("도리깨 투척") == "도리깨 투척으로" and ro("부채질") == "부채질로" and ro("구르기") == "구르기로"
+
+
+def test_swapped_team_colours(scene, monkeypatch):
+    """대회에서는 팀마다 색이 정해져 있어 진영이 바뀌면 왼쪽이 주황이 된다."""
+    monkeypatch.setitem(STRIPE, Side.LEFT, (60, 30, 225))
+    monkeypatch.setitem(STRIPE, Side.RIGHT, (230, 185, 10))
+    img = paint(scene, [(1, [3], False, True, 7)])
+    (r,) = kf.read_feed(img, scene[1], known(scene), icons(), Side.RIGHT)
+    assert (r.killer, r.victim, r.assists, r.crit) == (1, 7, (3,), True)
+    assert not [x for x in kf.read_feed(img, scene[1], known(scene), icons(), Side.LEFT) if x.killer is not None]
+
+
+def test_ultimate_and_fall_rows(scene, monkeypatch):
+    """궁극기 그림은 더 넓고, 떨어뜨려 잡은 줄에는 화살표 뒤에 그림이 하나 더 있다."""
+    blank = np.zeros((SIZE, SIZE), np.uint8)
+    with monkeypatch.context() as mp:
+        mp.setattr(kf, "ICON_W", kf.ULT_W)
+        img = paint(scene, [(1, [3], True, False, 7)], blank)
+    (r,) = kf.read_feed(img, scene[1], known(scene, "reaper"), icons())
+    assert (r.killer, r.skill, r.victim, r.assists) == (1, kf.ULT, 7, (3,))
+    with monkeypatch.context() as mp:
+        mp.setattr(kf, "VICTIM", kf.VICTIM_FELL)
+        img = paint(scene, [(1, [], False, False, 7)])
+        x, y = round((860 + 105) / kf.K), 0
+        assert x and not y
+    c = img.copy()
+    (f,) = kf.read_feed(fell_stripe(scene, c), scene[1], known(scene), icons())
+    assert (f.killer, f.victim, f.fell) == (1, 7, True)
+    e = [death(10.0, 7), death(40.0, 7)]
+    kf.credit(e, [(10.5, [r]), (11.0, [r]), (40.5, [f]), (41.0, [f])], [], icons())
+    assert e[0].data["skill_name"] == T.get("reaper").ult and e[1].data["fell"] and "fell" not in e[0].data
+
+
+def fell_stripe(scene, img):
+    """떨어뜨려 잡은 줄은 팀 색 띠도 얼굴과 함께 오른쪽으로 옮겨 있다."""
+    _, fit, _ = scene
+    g, (x, y, _, _) = fit.right, kf.BOX
+    left = 860 + kf.VICTIM_FELL - 32
+    x0, x1 = (round(g.ox + g.sx * (x + v / kf.K)) for v in (left, left + 8))
+    y0, y1 = (round(g.oy + g.sy * (y + v / kf.K)) for v in (2, 74))
+    img[y0:y1, x0:x1] = STRIPE[Side.RIGHT]
+    return img
+
+
+def test_rows_are_found_wherever_they_are(scene, monkeypatch):
+    """대회 화면이나 좁은 줄이 섞인 때는 줄 간격이 다르다."""
+    monkeypatch.setattr(kf, "PITCH", 40.0)
+    img = paint(scene, [(1, [], False, False, 7), (6, [], False, False, 2), (8, [5], False, True, 0), (1, [], False, False, 9)])
+    assert [(r.killer, r.victim) for r in kf.read_feed(img, scene[1], known(scene), icons())] == [(1, 7), (6, 2), (8, 0), (1, 9)]
+
+
+def test_skill_without_a_picture_is_not_called_by_its_perk():
+    assert kf._name("reaper__x", "reaper", None) == "긴박한 방아쇠"
+    assert kf._name(kf.ULT, None, None) == "궁극기"

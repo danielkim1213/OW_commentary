@@ -58,6 +58,10 @@ def load_profile(name: str = "spectator") -> HudProfile:
 
 
 Box = tuple[float, float, float, float]
+FEED_TOP = 163
+"""킬로그 첫 줄의 윗변 (기준 화소)."""
+STRETCH = 0.06
+"""가로와 세로 배율이 이보다 크게 다르면 영상 전체가 늘어난 것이다."""
 
 
 class Group(BaseModel):
@@ -108,12 +112,24 @@ class HudFit(BaseModel):
         return Group(ox=mid - sx * (a + b) / 2, oy=self.left.oy, sx=sx, sy=self.left.sy)
 
     @property
+    def feed(self) -> Group:
+        """킬로그. 위쪽 칸만 길쭉한 대회 화면에서도 킬로그의 글자와 그림은 늘어나지 않는다. 첫 줄이 시작하는 높이만 따라간다."""
+        g = self.right
+        if abs(g.sy / g.sx - 1) > STRETCH:
+            return g
+        return Group(ox=g.ox, oy=g.oy + (g.sy - g.sx) * FEED_TOP, sx=g.sx, sy=g.sx)
+
+    @property
     def bottom_left(self) -> Group:
-        """아래쪽 묶음. 위가 잘린 만큼 아래도 잘렸다고 본다."""
+        """아래쪽 묶음. 위가 잘린 만큼 아래도 잘렸다고 본다.
+
+        대회 관전 화면은 위쪽 칸만 21화소 낮고 4% 길다. 아래쪽은 그대로이므로, 조금 다른 것은 위쪽만의 차이로 보고 너비의 배율을 쓴다.
+        """
         p = load_profile(self.profile)
         x, y, w, h = self.rect
-        bottom = y + h - (self.left.oy - y)
-        return Group(ox=self.left.ox, oy=bottom - self.left.sy * p.ref_h, sx=self.left.sx, sy=self.left.sy)
+        g = self.left
+        sy = g.sx if abs(g.sy / g.sx - 1) <= STRETCH else g.sy
+        return Group(ox=g.ox, oy=y + h + max(y - g.oy, 0.0) - sy * p.ref_h, sx=g.sx, sy=sy)
 
     def slot_box(self, slot: int) -> tuple[float, float, float, float]:
         """한 칸의 자리 (영상 화소: x, y, 너비, 높이). 칸 위쪽 끝부터 체력바 아래쪽 끝까지다."""
@@ -188,6 +204,26 @@ def canvas_part(canvas: np.ndarray, x: tuple[int, int], y: tuple[int, int]) -> n
 def ult_crop(canvas: np.ndarray, profile: HudProfile) -> np.ndarray:
     """궁극기 숫자가 있는 부분 (96x76)."""
     return canvas_part(canvas, profile.ult_x, profile.tile_y)
+
+
+TINT = 40
+"""칸 바탕이 파랑이나 주황(빨강)이라고 볼 색의 차이."""
+
+
+def blue_side(canvases: dict[int, np.ndarray], profile: HudProfile) -> Side | None:
+    """파란 팀이 어느 쪽인지. 보통은 왼쪽이지만, 대회에서는 팀마다 색이 정해져 있어 진영이 바뀌면 색도 자리를 바꾼다.
+
+    궁극기 숫자 뒤의 바탕색을 본다. 알 수 없으면 None.
+    """
+    tint: dict[Side, list[float]] = {Side.LEFT: [], Side.RIGHT: []}
+    for slot, c in canvases.items():
+        part = ult_crop(c, profile).reshape(-1, 3).astype(np.float32)
+        tint[side_of(slot)].append(float(np.median(part[:, 0] - part[:, 2])))
+    left, right = (float(np.median(v)) if v else None for v in tint.values())
+    if left is not None and right is not None:
+        return Side.LEFT if left - right > 2 * TINT else Side.RIGHT if right - left > 2 * TINT else None
+    one = left if left is not None else -right if right is not None else 0.0
+    return Side.LEFT if one > TINT else Side.RIGHT if one < -TINT else None
 
 
 def portrait_crop(canvas: np.ndarray, profile: HudProfile) -> np.ndarray:

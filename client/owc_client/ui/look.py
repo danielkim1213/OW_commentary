@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 from owc_core.schema import Side, StatusKind
-from owc_core.ui import icons, theme
+from owc_core.ui import appicon, theme
 from owc_core.ui.theme import Palette
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 LIGHT = Palette(
@@ -63,6 +62,10 @@ QPushButton[role="quiet"]:hover, QFrame[role="panel"] QPushButton[role="quiet"]:
 QPushButton[role="quiet"]:focus {{ border-color: {p.muted}; }}
 QPushButton[role="job"] {{ background: {p.panel}; border-color: {p.pov}; color: {p.pov}; border-radius: 16px; padding: 6px 14px; }}
 QPushButton[role="job"]:hover {{ background: {p.hover}; }}
+QPushButton[role="tab"], QFrame[role="panel"] QPushButton[role="tab"] {{ background: transparent; border-color: transparent; color: {p.muted}; padding: 5px 10px; }}
+QFrame[role="panel"] QPushButton[role="tab"]:hover {{ background: {p.hover}; color: {p.text}; }}
+QFrame[role="panel"] QPushButton[role="tab"]:checked {{ background: {p.selected}; color: {p.text}; font-weight: 700; }}
+QPushButton[role="tab"]:focus {{ border-color: {p.muted}; }}
 QToolButton[role="icon"]:checked, QFrame QToolButton[role="icon"]:checked {{ background: {p.selected}; border-color: transparent; color: {p.text}; }}
 QToolButton[role="icon"]:focus, QFrame[role="stage"] QToolButton[role="icon"]:focus {{ border-color: {p.muted}; }}
 QFrame[role="stage"] QToolButton[role="icon"]:hover {{ background: {p.hover}; }}
@@ -156,17 +159,4 @@ def ink_on() -> str:
 
 def app_icon() -> QIcon:
     """작업 표시줄에 나오는 그림. 그림 파일을 두지 않고 그린다."""
-    out = QIcon()
-    for size in (16, 24, 32, 48, 64, 128):
-        pm = QPixmap(size, size)
-        pm.fill(Qt.GlobalColor.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#ff9d42"))
-        p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.24, size * 0.24)
-        k = size * 0.62
-        icons.draw(p, "message-square-text", QRectF((size - k) / 2, (size - k) / 2, k, k), "#15171c", 2.6)
-        p.end()
-        out.addPixmap(pm)
-    return out
+    return appicon.app_icon("message-square-text", "#ff9d42", "#15171c")

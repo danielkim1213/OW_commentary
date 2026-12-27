@@ -14,8 +14,15 @@ _DIGIT_LIKE = str.maketrans({"O": "0", "o": "0", "D": "0", "l": "1", "I": "1", "
 _NAME_LIKE = str.maketrans({"!": "I", "|": "I", "$": "S", "€": "E", "@": "A"})
 
 
+LONG_GOALS = ("CONTROL POINT UNLOCKS IN", "FLASHPOINT UNLOCKS IN")
+
+
 def parse_clock(raw: str) -> float | None:
     """'3:47', '347', '3•47'을 초로 바꾼다. 쌍점은 엉뚱한 글자로 읽힐 때가 많아 무엇이든 받아들인다."""
+    # 칸의 테두리가 세로줄이나 느낌표로 읽힌다. 1로 바꾸면 '| 4:02'가 14분 2초가 된다
+    raw = re.sub(r"^\s*[|!\\/]\s+(?=\d)|(?<=\d)\s+[|!\\/1]\s*$", "", raw)
+    # 쌍점이 1로 읽히면 '1 145'처럼 한 글자 많아진다
+    raw = re.sub(r"^\s*(\d)\s+1(\d{2})\s*$", r"\1:\2", raw)
     s = re.sub(r"\s+", "", raw)
     # 숫자와 숫자 둘 사이의 세로줄은 1이 아니라 쌍점이다. 1로 바꾸면 '0|47'이 1분 47초가 된다
     s = re.sub(r"(?<!\d)(\d{1,2})[|!lI](\d{2})(?!\d)", r"\1:\2", s).translate(_DIGIT_LIKE)
@@ -60,7 +67,10 @@ def parse_objective(raw: str) -> str | None:
         words.pop(0)
     while words and not re.search(r"[가-힣A-Za-z]{2}", words[-1]):
         words.pop()
-    return " ".join(words).strip(" .,:;|-_") or None
+    text = " ".join(words).strip(" .,:;|-_") or None
+    # 긴 문구는 양옆이 잘려 읽힌다('IPOINT UNLOCKS IN'). 아는 문구의 끝부분이면 온전한 문구로 되돌린다
+    tail = text[1:].strip() if text else ""
+    return next((x for x in LONG_GOALS if text != x and len(tail) >= 10 and x.endswith(tail)), text)
 
 
 def clean_name(raw: str) -> str:

@@ -10,6 +10,8 @@ from owc_core.heroes import HeroTable, default_table
 from owc_core.package import Package, list_packages
 from owc_core.paths import base_models_dir
 from owc_core.schema import AnalysisResult
+from owc_core.skillguess import SkillModel
+from owc_core.ultguess import UltModel
 
 from .settings import Settings
 
@@ -88,6 +90,22 @@ class Models:
         """파일 확인에서 걸린 버전은 다시 고를 수 없게 한다."""
         self._failed[version] = why
         self.reload()
+
+    def _latest(self, role: str, read):
+        """어림 모델. 지금 고른 모델에 없으면 들어 있는 것 가운데 가장 최근 것을 쓴다. 이미 한 분석은 바뀌지 않는다."""
+        for p in (self.current, *self.good):
+            if p and p.path(role):
+                try:
+                    return read(p)
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+        return None
+
+    def ult_guess(self) -> UltModel | None:
+        return self._latest("ult_guess", Package.ult_guess)
+
+    def skill_guess(self) -> SkillModel | None:
+        return self._latest("skill_guess", Package.skill_guess)
 
     def table(self) -> HeroTable:
         try:

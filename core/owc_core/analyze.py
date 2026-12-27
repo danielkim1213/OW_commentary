@@ -17,8 +17,11 @@ import cv2
 import numpy as np
 from pydantic import BaseModel
 
+from .barlag import BarLag
+from .hearing import Ear, present
 from .health import HEALTH_HZ, QuickRead, health_track, read_quick, steady_kinds
 from .hud.layout import SLOT_OK, HudFit, fit, presence
+from .hud.numbers import ChargeNumbers, HealthNumbers, charge_crops, health_crop
 from .hud.ocr import Ocr, OcrUnavailable, shared_ocr
 from .hud.portrait import HeroMatcher
 from .hud.reader import FrameRead, HudReader
@@ -28,7 +31,8 @@ from .hud.skills import read_tiles, skill_uses
 from .hud.status import credit_nano, find_statuses
 from .hud.ult import UltReader
 from .hud.zoom import ZoomFinder, hud_strip
-from .schema import AnalysisResult, VideoInfo
+from .meters import own_numbers
+from .schema import AnalysisResult, Heard, VideoInfo
 from .timeline import find_events, find_segments
 from .track import settle
 from .video import MIN_HEIGHT, FrameGrabber, VideoError, find_cuts, find_pauses, probe, sample
@@ -66,6 +70,12 @@ class Readers:
     ult: UltReader | None = None
     heroes: HeroMatcher | None = None
     version: str | None = None
+    health: HealthNumbers | None = None
+    """1인칭 화면의 체력 숫자. 없으면 글자 인식으로 읽는다."""
+    charge: ChargeNumbers | None = None
+    lag: BarLag | None = None
+    ear: Ear | None = None
+    """스킬 소리 듣기. 화면을 나눠 읽는 프로세스에는 넘기지 않는다."""
     icons: SkillIcons | None = None
     """킬로그의 스킬 그림. 패키지가 아니라 자료 폴더에 있고, analyze가 알아서 찾는다."""
 
@@ -183,15 +193,44 @@ def _health_hz(hz: float) -> float:
     return hz * max(round(HEALTH_HZ / hz), 1)
 
 
+class _Numbers:
+    """사이사이 화면의 체력 숫자와 충전량. 한 장씩 읽으면 느려서 모아서 읽는다."""
+
+    MANY = 128
+
+    def __init__(self, readers: Readers):
+        self.health, self.charge = readers.health, readers.charge
+        self._hp: list[tuple[QuickRead, np.ndarray]] = []
+        self._ch: list[tuple[QuickRead, tuple[np.ndarray, np.ndarray]]] = []
+
+    def see(self, q: QuickRead, frame: np.ndarray, fit: HudFit) -> None:
+        if self.health and (crop := health_crop(frame, fit)) is not None:
+            self._hp.append((q, crop))
+        if self.charge:
+            self._ch.append((q, charge_crops(frame, fit.rect)))
+        if max(len(self._hp), len(self._ch)) >= self.MANY:
+            self.finish()
+
+    def finish(self) -> None:
+        if self._hp:
+            for (q, _), v in zip(self._hp, self.health.read([c for _, c in self._hp])):
+                q.pov_hp = v
+        if self._ch:
+            for (q, _), v in zip(self._ch, self.charge.read([c for _, c in self._ch])):
+                q.charge = v
+        self._hp, self._ch = [], []
+
+
 def _read_part(w: _Work, start: float, end: float, ocr: Ocr | None, threads: int, tick: Callable[[], bool]) -> Part:
     """start부터 end 앞까지 읽는다. tick은 한 장을 다 읽을 때마다 불리고, 거짓을 돌려주면 멈춘다."""
     mid = (start + end) / 2
     strip = min(w.strips, key=lambda s: 0 if s[0] <= mid < s[1] else min(abs(s[0] - mid), abs(s[1] - mid)), default=None)
-    reader = HudReader(w.readers.ult, w.readers.heroes, ocr, ZoomFinder(strip[2]) if strip else None, w.readers.icons)
+    reader = HudReader(w.readers.ult, w.readers.heroes, ocr, ZoomFinder(strip[2]) if strip else None, w.readers.icons, w.readers.health)
     reads: list[FrameRead] = []
     changes: list[tuple[float, float]] = []
     quick: list[QuickRead] = []
     next_center, k = start, 0
+    numbers = _Numbers(w.readers)
     stop = threading.Event()
     frames = _ahead(sample(w.path, _health_hz(w.hz), start, end - 1e-3, changes=changes, threads=threads), stop)
     try:
@@ -200,6 +239,7 @@ def _read_part(w: _Work, start: float, end: float, ocr: Ocr | None, threads: int
                 if reader.fit is not None:
                     quick.append(read_quick(t, frame, reader.fit))
                     quick[-1].tiles = read_tiles(frame, reader.fit.rect)
+                    numbers.see(quick[-1], frame, reader.fit)
                 continue
             k = int((t - start) * w.hz + 1e-6) + 1
             if not tick():
@@ -210,6 +250,7 @@ def _read_part(w: _Work, start: float, end: float, ocr: Ocr | None, threads: int
             reads.append(r)
             if reader.fit is not None:
                 r.tiles = read_tiles(frame, reader.fit.rect)
+        numbers.finish()
     finally:
         stop.set()
         frames.close()
@@ -279,6 +320,25 @@ def _run_part(start: float, end: float) -> Part:
         return not stop.is_set()
 
     return _read_part(work, start, end, ocr, 2, tick)
+
+
+def _listen(path: Path, ear: Ear | None, say: Progress, cancel: threading.Event | None, notes: list[str]) -> list[Heard] | None:
+    """소리는 보탬이 될 뿐이다. 소리가 없거나 읽지 못해도 화면 분석은 그대로 쓴다."""
+    if ear is None:
+        return None
+
+    def tick(x: float) -> bool:
+        say(0.98 + 0.02 * x, "스킬 소리를 듣는 중")
+        return cancel is None or not cancel.is_set()
+
+    tick(0.0)
+    try:
+        out = ear.listen(path, tick, cancel)
+    except (OSError, ValueError, RuntimeError) as e:
+        notes.append(f"영상의 소리를 읽지 못해 적의 스킬을 어림하지 않았습니다 ({e})")
+        return None
+    _check(cancel)
+    return out
 
 
 def default_workers(duration: float) -> int:
@@ -374,7 +434,7 @@ def analyze(
     if readers.heroes is None:
         notes.append("영웅 기준 이미지가 없어 영웅 이름이 비어 있습니다")
 
-    work = _Work(str(path), hz, fits, strips, readers, bool(ocr))
+    work = _Work(str(path), hz, fits, strips, replace(readers, ear=None), bool(ocr))
     done = _read_all(work, info.duration, default_workers(info.duration) if workers is None else workers, ocr or None, say, cancel)
     reads = [r for a, _, _ in done for r in a]
     changes = [c for _, b, _ in done for c in b]
@@ -388,7 +448,9 @@ def analyze(
     skills = skill_uses([(x.t, x.tiles) for x in [*reads, *quick] if x.tiles], tr.views, cuts)
     marks = [(r.t, [x.mark if x.seen else None for x in r.slots]) for r in reads if r.hud and r.slots] + [(q.t, q.marks) for q in quick]
     statuses = find_statuses(sorted(marks, key=lambda x: x[0]), cuts, 1 / _health_hz(hz))
-    health = health_track(reads, quick, tr.frames, _health_hz(hz)) if reads else None
+    health = health_track(reads, quick, tr.frames, _health_hz(hz), readers.lag) if reads else None
+    own = sorted([(r.t, r.pov_hp) for r in reads if r.hud] + [(q.t, q.pov_hp) for q in quick], key=lambda x: x[0]) if readers.health else []
+    charges = own_numbers(health, own, [(q.t, q.charge) for q in quick], tr.frames, tr.views)
     events = find_events(tr.frames, tr.swaps)
     credit_nano(statuses, events, tr.frames)
     killers = credit(events, [(r.t, r.kills) for r in reads if r.kills], cuts, readers.icons)
@@ -396,8 +458,10 @@ def analyze(
     lost = sum(not f.hud for f in tr.frames)
     if tr.frames and lost / len(tr.frames) > 0.3:
         notes.append(f"전체의 {lost / len(tr.frames):.0%}에서 상단 HUD가 보이지 않았습니다")
+    heard = _listen(path, readers.ear, say, cancel, notes)
     say(1.0, "분석 끝")
     return AnalysisResult(
         video=info, model_version=readers.version, sample_hz=hz, hud_fit={"spans": [x.model_dump(mode="json") for x in fits]},
-        rosters=tr.rosters, frames=tr.frames, health=health, views=tr.views, events=events, skills=skills, statuses=statuses, killers_known=killers, segments=segments, notes=notes + tr.notes,
+        rosters=tr.rosters, frames=tr.frames, health=health, views=tr.views, events=events, skills=skills, charges=charges, statuses=statuses,
+        killers_known=killers, segments=segments, heard=None if heard is None else present(heard, tr.frames), notes=notes + tr.notes,
     )

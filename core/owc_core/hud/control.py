@@ -44,8 +44,8 @@ class ControlRead:
         return self.y >= OVERTIME_Y
 
 
-def read_control(frame: np.ndarray, fit: HudFit, ocr) -> ControlRead | None:
-    """점수판이 없거나 읽지 못하면 None."""
+def read_control(frame: np.ndarray, fit: HudFit, ocr, blue: Side = Side.LEFT) -> ControlRead | None:
+    """점수판이 없거나 읽지 못하면 None. blue는 파란 팀이 있는 쪽이다."""
     g = fit.center
     x0, x1 = SCORE_L[0] - 4, SCORE_R[0] + SCORE_R[1] + 4
     if not fit.holds(g, (x0, TOP, x1 - x0, 60)):
@@ -62,9 +62,10 @@ def read_control(frame: np.ndarray, fit: HudFit, ocr) -> ControlRead | None:
     pct = tuple(parse_percent(_text(ocr, c)) for c in cells[1:3])
     if pct == (None, None):
         return None
-    score = (read_digit(cells[0], Side.LEFT), read_digit(cells[3], Side.RIGHT))
-    blue, red = _fill(cells[1]), _fill(cells[2])
-    owner = Side.LEFT if blue == "blue" and red != "red" else Side.RIGHT if red == "red" and blue != "blue" else None
+    left, right = ("blue", "red") if blue is Side.LEFT else ("red", "blue")
+    score = (read_digit(cells[0], left == "blue"), read_digit(cells[3], right == "blue"))
+    a, b = _fill(cells[1]) == left, _fill(cells[2]) == right
+    owner = Side.LEFT if a and not b else Side.RIGHT if b and not a else None
     y += TOP
     opens = None
     if TIMER_Y <= y < OVERTIME_Y and fit.holds(g, TIMER):

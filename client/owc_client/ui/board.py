@@ -9,11 +9,13 @@ from bisect import bisect_right
 from dataclasses import dataclass, replace
 
 from owc_core.commentary.prompt import clock
+from owc_core.firstperson import Enemy, FirstPerson, Sight
 from owc_core.heroes import HeroTable, default_table
 from owc_core.schema import SLOTS, TEAM_SIZE, AnalysisResult, FrameState, SegmentKind, Side, SlotState, StatusKind, side_of
 from owc_core.ui import icons, theme
 from owc_core.ui.healthbar import draw_health, health_kinds
 from owc_core.ui.icons import wear
+from owc_core.ultguess import UltGuess, UltModel
 from PySide6.QtCore import QEvent, QPoint, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QGridLayout, QMenu, QToolTip, QVBoxLayout, QWidget
@@ -26,6 +28,8 @@ from .look import banned, ink_on, signal, status_color, team_color
 DIM = 0.42
 """지금 화면에서 읽은 값이 아닐 때의 진하기."""
 LOW = 0.35
+LIKELY = 0.5
+"""적의 궁극기가 준비됐을 확률이 이보다 크면 준비된 것으로 센다."""
 BADGE = {StatusKind.STUN: "기절", StatusKind.SLEEP: "수면", StatusKind.ANTIHEAL: "힐밴", StatusKind.BOOST: "강화"}
 STATUS_ABOUT = {StatusKind.STUN: "기절해 움직이지 못합니다", StatusKind.SLEEP: "잠들어 움직이지 못합니다", StatusKind.ANTIHEAL: "치유를 받지 못합니다(힐밴)", StatusKind.BOOST: "강화된 상태입니다"}
 
@@ -49,6 +53,8 @@ class SlotView:
     """강화가 나노 강화제인가."""
     pov: bool = False
     dim: bool = False
+    guess: UltGuess | None = None
+    """1인칭에서 본 적. ult는 읽은 값이 아니라 어림한 값이다."""
 
     def badge(self, kind: StatusKind) -> str:
         return "나노" if kind is StatusKind.BOOST and self.nano else BADGE[kind]
@@ -72,6 +78,8 @@ class SlotView:
 
     @property
     def charge(self) -> str:
+        if self.guess:
+            return f"약 {self.ult}% ({round(self.guess.low)}~{round(self.guess.high)}%)"
         return "사용 중" if self.ult_active else "모름" if self.ult is None else "준비" if self.ult >= 100 else f"{self.ult}%"
 
 
@@ -189,6 +197,9 @@ class SlotCell(QWidget):
     def _charge(self, p: QPainter, r: QRectF, dead: bool) -> None:
         """궁극기. 차오르는 동안은 고리와 숫자, 준비되면 초록, 쓰는 중이면 주황으로 가득 찬다."""
         v, k = self.view, self.scale
+        if v.guess:
+            self._guessed(p, r)
+            return
         ready = v.ult is not None and v.ult >= 100
         if v.ult_active or ready:
             p.setPen(Qt.PenStyle.NoPen)
@@ -216,6 +227,24 @@ class SlotCell(QWidget):
         if v.ult:
             p.drawArc(in_, 90 * 16, -round(v.ult * 3.6 * 16))
         put(p, r, "c", str(v.ult), theme.TEXT, style(11 * k, True))
+
+    def _guessed(self, p: QPainter, r: QRectF) -> None:
+        """어림한 궁극기. 확실한 만큼은 진하게, 그럴 수도 있는 만큼은 옅게 그린다. 준비됐을 것 같으면 초록이다."""
+        g, k = self.view.guess, self.scale
+        w = 3 * k
+        in_ = r.adjusted(w / 2, w / 2, -w / 2, -w / 2)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor(theme.LINE), w))
+        p.drawEllipse(in_)
+        ink = QColor(theme.GOOD if g.ready >= LIKELY else team_color(side_of(self.slot)))
+        soft = QColor(ink)
+        soft.setAlphaF(0.4)
+        for part, color in ((g.high, soft), (g.low, ink)):
+            pen = QPen(color, w)
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            p.setPen(pen)
+            p.drawArc(in_, 90 * 16, -round(part * 3.6 * 16))
+        put(p, r, "c", f"~{self.view.ult}", theme.GOOD if g.ready >= LIKELY else theme.MUTED, style(9.5 * k, True))
 
     def event(self, e) -> bool:
         if e.type() == QEvent.Type.ToolTip:
@@ -337,6 +366,11 @@ class Board(QWidget):
         self._base: list[SlotView] = []
         """체력을 뺀 나머지는 화면을 새로 읽은 때에만 바뀌므로 만들어 둔다."""
         self._t = 0.0
+        self.first = False
+        """1인칭으로 볼 것인가. 켜면 보고 있는 선수가 게임 안에서 알 수 있었던 것만 보여준다."""
+        self._model: UltModel | None = None
+        self._eyes: dict[int, FirstPerson] = {}
+        self._me: int | None = None
         self.head = Scoreboard()
         self.cells = [SlotCell(i) for i in range(SLOTS)]
         grid = QGridLayout()
@@ -364,8 +398,28 @@ class Board(QWidget):
             w.updateGeometry()
             w.update()
 
-    def set_result(self, r: AnalysisResult, table: HeroTable) -> None:
-        self._r, self._table = r, table
+    def set_first(self, on: bool) -> None:
+        self.first = on
+        self.refresh()
+
+    def _sight(self, t: float) -> Sight | None:
+        """보고 있는 선수가 아는 것. 전지적으로 볼 때와 누구 시점인지 모를 때는 None."""
+        view = self._r.view_at(t)
+        if view is not None and view.pov is not None:
+            self._me = view.pov
+        if not self.first or self._me is None:
+            return None
+        if self._me not in self._eyes:
+            self._eyes[self._me] = FirstPerson(self._r, self._me, self._model)
+        return self._eyes[self._me].at(t)
+
+    def _enemy(self, slot: int, name: str | None, e: Enemy, dim: bool) -> SlotView:
+        g = e.ult
+        return SlotView(name=name, hero=self._table.name(e.hero), ult=round(g.value) if g else None, alive=False if e.away else None, guess=g, dim=dim)
+
+    def set_result(self, r: AnalysisResult, table: HeroTable, model: UltModel | None = None) -> None:
+        self._r, self._table, self._model = r, table, model
+        self._eyes, self._me = {}, next((v.pov for v in r.views if v.pov is not None), None)
         self._times = [f.t for f in r.frames]
         self._live, last = [], -1
         for i, f in enumerate(r.frames):
@@ -401,7 +455,11 @@ class Board(QWidget):
         fresh = now is not None and now.hud
         at = f.t if f else t
         self._base = []
+        sight = self._sight(at)
         for c in self.cells:
+            if sight and c.slot in sight.enemies:
+                self._base.append(self._enemy(c.slot, name_of(r, at, c.slot), sight.enemies[c.slot], not fresh))
+                continue
             s = f.slot(c.slot) if f else SlotState()
             self._base.append(
                 SlotView(
@@ -411,12 +469,27 @@ class Board(QWidget):
                 )
             )
         self._show_health(t)
-        self.head.show_view(self._head(now, f, view_text(r, view) if view else "", seg.kind if seg else None))
+        head = self._head(now, f, view_text(r, view) if view else "", seg.kind if seg else None)
+        self.head.show_view(self._from_eyes(head, sight) if sight else head)
+
+    @staticmethod
+    def _from_eyes(v: HeadView, sight: Sight) -> HeadView:
+        """적의 인원과 궁극기 수도 아는 만큼만 적는다."""
+        i = 0 if min(sight.enemies) == 0 else 1
+        guess = [e.ult for e in sight.enemies.values() if e.ult]
+        alive, ults = list(v.alive), list(v.ults)
+        alive[i] = sum(not e.away for e in sight.enemies.values())
+        ults[i] = f"~{sum(g.ready >= LIKELY for g in guess)}" if guess else ""
+        return replace(v, alive=tuple(alive), ults=tuple(ults))
 
     def _show_health(self, t: float) -> None:
         """체력은 다른 값보다 촘촘하게 읽어 두었다. 그 사이의 값이 없으면 마지막으로 읽은 화면의 값을 그대로 쓴다."""
         track = self._r.health
+        hidden = set(self._eyes[self._me].known.enemies) if self.first and self._me in self._eyes else set()
         for c, v in zip(self.cells, self._base):
+            if c.slot in hidden:
+                c.show_view(v)
+                continue
             hp = track.at(t, c.slot) if track and not v.dim else None
             now = [] if v.dim else self._r.statuses_at(t, c.slot)
             if now:
@@ -461,16 +534,32 @@ class Board(QWidget):
         known = [s.ult for s in (f.slot(i) for i in range(SLOTS) if side_of(i) is side) if s.ult is not None]
         return f"{sum(u >= 100 for u in known)}{'' if len(known) == TEAM_SIZE else '+'}" if known else ""
 
+    def _about_enemy(self, v: SlotView, slot: int) -> str:
+        sight = self._sight(self._t)
+        e = sight.enemies.get(slot) if sight else None
+        lines = [v.name or "이름 모름", f"영웅 {v.hero or '모름'}", f"궁극기 {v.charge}"]
+        if e and e.ult:
+            lines.append(f"지금 쓸 수 있을 가능성 {round(e.ult.ready * 100)}%")
+            lines.append(f"{sight.t - e.ult.since:.0f}초 전에 궁극기를 썼습니다" if e.ult.since is not None else "이번 라운드에 아직 궁극기를 안 썼습니다")
+        if e and e.died is not None and e.died < 60:
+            lines.append(f"{e.died:.0f}초 전에 죽었습니다")
+        lines.append("적의 체력과 상태는 게임 안에서 볼 수 없어 숨겼습니다")
+        return "\n".join(lines)
+
     def _about(self, slot: int) -> str:
         """칸 위에 마우스를 올렸을 때의 설명."""
         v = self.cells[slot].view
         now, f = self._find(self._t) if self._r else (None, None)
+        if self.first and self._me in self._eyes and slot in self._eyes[self._me].known.enemies:
+            return self._about_enemy(v, slot)
         s = f.slot(slot) if f else SlotState()
         hero = self._table.get(s.hero)
         lines = [v.name or "이름 모름", f"영웅 {v.hero or '모름'}", f"궁극기 {v.charge}" + (f" ({hero.ult})" if hero else "")]
         lines.append(v.health if v.alive is False or v.hp is None else f"체력 {v.health} ({round(v.hp * 100)}%)")
         if v.alive is not False and any(v.pools):
             lines.append(health_kinds(v.pools, v.hp_max) + " 포함")
+        if self._r and (charge := self._r.charge_at(self._t, slot)) is not None:
+            lines.append(f"레일건 충전 {charge}")
         if v.status and v.alive is not False:
             lines.append("지금 " + ", ".join("나노 강화제를 받았습니다" if v.badge(k) == "나노" else STATUS_ABOUT[k] for k in v.status))
         if v.dim and now:

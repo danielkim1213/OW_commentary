@@ -1,7 +1,7 @@
 """지금 보고 있는 선수의 스킬 사용 읽기. 1인칭 화면 오른쪽 아래, 무기 그림 왼쪽의 스킬 두 칸을 본다.
 
-쓸 수 있는 칸은 흰 바탕에 어두운 그림이고, 쓰고 나면 회색이 되었다가 아래부터 주황색이 일정한 빠르기로 차오른다.
-한 장만으로는 정하지 않는다. 흰 칸이 보인 직후 주황색이 0에서부터 고르게 차오를 때만 사용으로 본다.
+쓸 수 있는 칸은 흰 바탕에 어두운 그림이고, 쓰고 나면 회색이 되었다가 아래부터 팀 색(주황이나 파랑)이 일정한 빠르기로 차오른다.
+한 장만으로는 정하지 않는다. 흰 칸이 보인 직후 팀 색이 0에서부터 고르게 차오를 때만 사용으로 본다.
 그래서 컷 편집으로 재사용 대기 중간에 들어온 것은 걸러진다. 확실하지 않으면 아무것도 알리지 않는다.
 """
 
@@ -32,7 +32,7 @@ RATE = (0.03, 0.6)
 class Tile:
     ready: bool = False
     fill: float | None = None
-    """주황색이 차오른 비율. 재사용 대기 중인 칸이 아니면 None."""
+    """팀 색이 차오른 비율. 재사용 대기 중인 칸이 아니면 None."""
 
 
 @dataclass(frozen=True)
@@ -54,10 +54,11 @@ def _tile(crop: np.ndarray) -> Tile:
         return Tile(ready=True)
     if white[:38].mean() > 0.45 or not 0.05 < white[10:38, 10:38].mean() < 0.6:
         return Tile()  # 대기 중이면 가운데에 흰 숫자가 있다
-    orange = (hue >= 3) & (hue <= 20) & (sat > 140) & (val > 150)
+    # 팀 색으로 차오른다. 방송이나 팀에 따라 주황이나 파랑이다
+    team = (hue >= 3) & (hue <= 20) & (sat > 140) & (val > 150) | (hue >= 95) & (hue <= 122) & (sat > 110) & (val > 150)
     # 가운데는 숫자가 가리므로 양옆만 본다. 칸이 조금 기울어 있어 줄마다 재서 중앙값을 낸다
     cols = np.r_[4:13, 35:44]
-    part = orange[:, cols]
+    part = team[:, cols]
     top = np.where(part.any(axis=0), part.argmax(axis=0), SIZE)
     y = int(np.median(top))
     if y > SIZE - 3 or np.ptp(np.percentile(top, (15, 85))) > 8 or part[y + 2 : -3].size and part[y + 2 : -3].mean() < 0.6:

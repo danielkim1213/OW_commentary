@@ -12,7 +12,7 @@ import numpy as np
 
 from .heroes import default_table
 from .hud.healthbar import CAPPED, FULL, BarReading, widen
-from .hud.portrait import SAME, SURE
+from .hud.portrait import KNOWN, SAME
 from .hud.reader import FrameRead
 from .hud.text import likeness, parse_clock, parse_objective, parse_progress, similarity, vote_name
 from .schema import SLOTS, TEAM_SIZE, CenterState, FrameState, Roster, Side, SlotState, ViewKind, ViewSpan, slots_of
@@ -37,6 +37,9 @@ BLURRED = 30.0
 """이보다 짧게만 쓰인 이름은 화면이 넘어가는 동안 뭉개져 읽힌 것일 수 있다."""
 NEXT_MATCH = 8
 """이만큼의 칸에서 영웅이 한꺼번에 바뀌면 다음 경기로 넘어간 것이다."""
+POINT_NEAR = 3.0
+DIGIT_OFF, DIGIT_MAX = 3.0, 13.0
+"""시계가 이만큼 갑자기 줄었다가 이 시간 안에 원래대로 돌아오면 숫자 하나를 잘못 읽었는지 본다(초). 십의 자리는 10초 동안 그대로다."""
 PCT_RATE = 2.0
 """점령률은 1초에 2%보다 빨리 오르지 않는다."""
 
@@ -281,7 +284,7 @@ def _slot(reads: list[FrameRead], live: list[bool], s: int, out: list[list[SlotS
             return None
         h = names.most_common(1)[0][0]
         # 기준 그림이 없는 영웅은 가장 닮은 영웅으로 읽힌다. 그림 한 장이 아니라 구간 전체로 보면 확실히 덜 닮았다
-        return h if h == before or np.median([r.hero_score for r in rs[a:b] if r.hero == h]) >= SURE else None
+        return h if h == before or np.median([r.hero_score for r in rs[a:b] if r.hero == h]) >= KNOWN else None
 
     segs = []
     for a, b in joined:
@@ -306,6 +309,11 @@ def _slot(reads: list[FrameRead], live: list[bool], s: int, out: list[list[SlotS
     for r, h in zip(rs, hero):
         if known := table.get(h):
             r.bar = r.bar.trusted(known.armor > 0, known.shield > 0)
+    # 번쩍이는 효과로 이름칸이 잠깐 밝아져도, 체력이 보이지 않으면 아직 죽어 있는 것이다. 되살아나면 체력이 있다.
+    # 번쩍임이 방어구나 보호막으로 읽히기도 하므로 그런 것이 없는 영웅의 값을 지운 다음에 본다
+    for a, b in _runs([not d for d in dead]):
+        if 0 < a and b < len(dead) and b - a <= DEAD_SAMPLES and not any(r.bar.hp for r in rs[a:b]):
+            dead[a:b] = [True] * (b - a)
     # 죽은 칸에서 읽힌 체력은 비치는 배경을 잘못 본 것이다
     maxes = [None if d else _whole(r.bar.hp_max, h) for r, d, h in zip(rs, dead, hero)]
     hp = _despike([None if d else r.bar.hp for r, d in zip(rs, dead)])
@@ -414,6 +422,22 @@ def _ult(v: list[int | None], active: list[bool], resets: set[int]) -> tuple[lis
         lo, hi = v[a], v[b]
         if lo <= hi and not lo <= v[i] <= hi:
             out[i], using[i] = None, False
+    # 쓰는 중이라는 그림이 어두워지면(죽었을 때) 다 찼다는 그림으로 읽힌다. 다 찼다가 아무것도 안 하고 0이 될 수는 없다
+    on: int | None = None
+    for i in range(len(out)):
+        if i in resets:
+            on = None
+        elif out[i] is None:
+            continue
+        elif using[i]:
+            on = i
+        elif on is not None and out[i] >= 100:
+            j = next((j for j in range(i, len(out)) if j in resets or out[j] is not None and (out[j] < 100 or using[j])), None)
+            if j is not None and j not in resets and out[j] <= 15 and not using[j]:
+                out[on + 1 : j], using[on + 1 : j] = [0] * (j - on - 1), [True] * (j - on - 1)
+            on = None
+        else:
+            on = None
     last = None
     for i in range(len(out)):
         if i in resets:
@@ -436,6 +460,8 @@ def _centers(reads: list[FrameRead], boards: list[CenterState | None]) -> list[C
     clocks = {k: _clock([(r.t, parse_clock(r.text[k]) if k in r.text else None) for r in reads]) for k in ("clock_left", "clock_right")}
     prog = {k: _hold([parse_progress(r.text[k]) if k in r.text else None for r in reads]) for k in ("progress_left", "progress_right")}
     goal = _objective([parse_objective(r.text["objective"]) if "objective" in r.text else None for r in reads])
+    ts = [r.t for r in reads]
+    left, right = (_points(ts, [r.score[k] if board is None else None for r, board in zip(reads, boards)]) for k in (0, 1))
     out: list[CenterState | None] = []
     for i in range(n):
         if not reads[i].hud:
@@ -447,9 +473,23 @@ def _centers(reads: list[FrameRead], boards: list[CenterState | None]) -> list[C
         c = CenterState(
             objective=goal[i], clock_left=clocks["clock_left"][i], clock_right=clocks["clock_right"][i],
             progress_left=prog["progress_left"][i], progress_right=prog["progress_right"][i],
+            score_left=left[i], score_right=right[i],
         )
         out.append(c)
     return out
+
+
+def _points(ts: list[float], v: list[int | None]) -> list[int | None]:
+    """화물 경기의 점수. 1초에 한 번 읽으므로 앞뒤 POINT_NEAR초의 다수결로 정하고, 못 읽은 짧은 틈은 앞의 값을 잇는다."""
+    known = [i for i, x in enumerate(v) if x is not None]
+    at = np.array([ts[i] for i in known])
+    out: list[int | None] = [None] * len(v)
+    for i, t in enumerate(ts):
+        a, b = np.searchsorted(at, (t - POINT_NEAR, t + POINT_NEAR + 1e-6)) if len(at) else (0, 0)
+        near = Counter(v[known[k]] for k in range(a, b))
+        if near and (top := near.most_common(1)[0])[1] >= 3 and 2 * top[1] > near.total():
+            out[i] = top[0]
+    return _hold(out)
 
 
 def _boards(reads: list[FrameRead]) -> list[CenterState | None]:
@@ -491,6 +531,8 @@ def _boards(reads: list[FrameRead]) -> list[CenterState | None]:
 def _steady(ts: list[float], v: list[int | None]) -> list[int | None]:
     """앞뒤 세 값 중 절반 이상과 어울리지 않는 값은 잘못 읽은 것이다. 빈 곳은 직전 값으로 채운다."""
     known = [i for i, x in enumerate(v) if x is not None]
+    # 점령률은 줄지 않는다. 앞뒤는 이어지는데 혼자 벗어난 값(37, 33, 40)은 잘못 읽은 것이다
+    known = [i for k, i in enumerate(known) if not (0 < k < len(known) - 1 and v[known[k - 1]] <= v[known[k + 1]] and not v[known[k - 1]] <= v[i] <= v[known[k + 1]])]
     out: list[int | None] = [None] * len(v)
     for k, i in enumerate(known):
         near = [known[j] for j in range(max(k - 3, 0), min(k + 4, len(known))) if j != k and abs(ts[known[j]] - ts[i]) <= 8]
@@ -588,7 +630,8 @@ def _jumps(
                 proof, since = 2, min(since, ot)
         if a is not None:
             both = [(p, q) for p, q in zip(reads[a].slots, reads[b].slots) if p.seen and q.seen]
-            moved = sum(abs((p.bar.hp or 0) - (q.bar.hp or 0)) >= 0.3 for p, q in both)
+            # 죽거나 되살아난 것은 끊기지 않아도 한순간에 바뀐다. 둘 다 살아 있던 칸만 센다
+            moved = sum(abs(p.bar.hp - q.bar.hp) >= 0.3 for p, q in both if p.bar.hp and q.bar.hp)
             rate = 6 + 3 * (reads[b].t - reads[a].t)
             ults = sum(
                 p.ult is not None and q.ult is not None and not -1 <= q.ult - p.ult <= rate and not (p.ult >= 90 and q.ult <= 15)
@@ -631,8 +674,40 @@ def _paused(
     return out
 
 
+def _one_digit(a: float, b: float) -> bool:
+    """남은 시간 a와 b를 'M:SS'로 적었을 때 한 글자만 다른가."""
+    x, y = (f"{int(s) // 60:02d}{int(s) % 60:02d}" for s in (a, b))
+    return sum(p != q for p, q in zip(x, y)) == 1
+
+
+def _fix_digits(v: list[tuple[float, float | None]]) -> list[tuple[float, float | None]]:
+    """한동안 같은 숫자를 잘못 읽은 것(4:59를 4:39로)을 바로잡는다.
+
+    남은 시간은 1초에 1초씩 줄므로 (읽은 값 + 시각)은 그대로거나, 시간이 더해질 때만 커진다. 잠깐 작아졌다가 원래대로
+    돌아왔고 그동안의 값이 늘 한 글자만 다르면 잘못 읽은 것이다.
+    """
+    known = [i for i, (_, x) in enumerate(v) if x is not None]
+    ends = [v[i][0] + v[i][1] for i in known]
+    out, k = list(v), 1
+    while k < len(known):
+        base = ends[k - 1]
+        # 커진 것은 거점을 차지해 더해졌거나 되감은 것일 수 있다. 분이 바뀌었을 때만(1:45를 11:45로) 의심한다
+        if -DIGIT_OFF < ends[k] - base < 55:
+            k += 1
+            continue
+        stop = next((j for j in range(k + 1, len(known)) if v[known[j]][0] - v[known[k - 1]][0] > DIGIT_MAX or abs(ends[j] - base) <= 1.5), None)
+        run = known[k:stop] if stop is not None and abs(ends[stop] - base) <= 1.5 else []
+        if run and all(any(_one_digit(v[i][1], base - v[i][0] + d) for d in (0, -1, 1)) for i in run):
+            for i in run:
+                out[i] = (v[i][0], round(base - v[i][0], 1))
+            k = stop
+        k += 1
+    return out
+
+
 def _clock(v: list[tuple[float, float | None]]) -> list[float | None]:
     """시계는 1초에 1초보다 빨리 변하지 않는다. 앞뒤와 모두 어긋나면 버리고, 짧은 빈틈은 이어 준다."""
+    v = _fix_digits(v)
     known = [i for i, (_, x) in enumerate(v) if x is not None]
 
     def fits(a: int, b: int) -> bool:
@@ -656,7 +731,7 @@ def _clock(v: list[tuple[float, float | None]]) -> list[float | None]:
     return out
 
 
-def _hold(v: list[str | None], limit: int = 4) -> list[str | None]:
+def _hold(v: list, limit: int = 4) -> list:
     out, last = list(v), None
     for i, x in enumerate(v):
         if x is not None:

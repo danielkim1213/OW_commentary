@@ -19,18 +19,32 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from .analyze import Readers
+from .barlag import BarLag
 from .heroes import HeroTable, default_table, load_table
+from .hud.numbers import ChargeNumbers, HealthNumbers
 from .hud.portrait import HeroMatcher
+from .hearing import Ear
 from .hud.ult import UltReader
 from .paths import registry_dir
 from .schema import SCHEMA_VERSION, now_iso, write_text_atomic
+from .skillguess import SkillModel
+from .ultguess import UltModel
 
 FORMAT = 1
 MANIFEST = "manifest.json"
-Role = Literal["ult_reader", "hero_refs", "hero_table", "llm", "mmproj"]
+Role = Literal["ult_reader", "hero_refs", "health_number", "charge_number", "bar_lag", "ult_guess", "ear", "skill_guess", "hero_table", "llm", "mmproj"]
+NUMBERS: tuple[Role, ...] = ("health_number", "charge_number", "bar_lag")
+ALWAYS: tuple[Role, ...] = (*NUMBERS, "ult_guess", "ear", "skill_guess")
+"""화면 숫자 판독기, 스킬 소리 듣기, 적 궁극기와 스킬 어림. 고를 것이 없으므로 있으면 늘 최근 것을 함께 넣는다."""
 NAMES: dict[str, str] = {
     "ult_reader": "ult.onnx",
     "hero_refs": "hero_refs.npz",
+    "health_number": "health_number.onnx",
+    "charge_number": "charge_number.onnx",
+    "bar_lag": "bar_lag.npz",
+    "ult_guess": "ult_guess.json",
+    "ear": "ear.onnx",
+    "skill_guess": "skill_guess.json",
     "hero_table": "heroes.json",
     "llm": "commentary.gguf",
     "mmproj": "mmproj.gguf",
@@ -38,6 +52,12 @@ NAMES: dict[str, str] = {
 ROLE_LABEL = {
     "ult_reader": "궁극기 % 인식",
     "hero_refs": "영웅 기준 이미지",
+    "health_number": "체력 숫자 읽기",
+    "charge_number": "레일건 충전량 읽기",
+    "bar_lag": "체력바 보정",
+    "ult_guess": "적 궁극기 어림",
+    "ear": "스킬 소리 듣기",
+    "skill_guess": "적 스킬 어림",
     "hero_table": "영웅 자료표",
     "llm": "해설 모델",
     "mmproj": "해설 모델의 이미지 입력",
@@ -148,9 +168,20 @@ class Package:
     def readers(self) -> Readers:
         """영상 분석에 쓸 인식기를 연다."""
         ult, refs = self.path("ult_reader"), self.path("hero_refs")
+        health, charge, lag = (self.path(r) for r in NUMBERS)
         return Readers(
-            ult=UltReader(ult) if ult else None, heroes=HeroMatcher.load(refs) if refs else None, version=self.version
+            ult=UltReader(ult) if ult else None, heroes=HeroMatcher.load(refs) if refs else None, version=self.version,
+            health=HealthNumbers(health) if health else None, charge=ChargeNumbers(charge) if charge else None, lag=BarLag.load(lag) if lag else None,
+            ear=Ear(ear) if (ear := self.path("ear")) else None,
         )
+
+    def ult_guess(self) -> UltModel | None:
+        p = self.path("ult_guess")
+        return UltModel.load(p) if p else None
+
+    def skill_guess(self) -> SkillModel | None:
+        p = self.path("skill_guess")
+        return SkillModel.load(p) if p else None
 
     def table(self) -> HeroTable:
         p = self.path("hero_table")

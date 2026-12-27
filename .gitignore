@@ -24,6 +24,8 @@ __pycache__/
 venv/
 build/
 dist/
+# launcher/build.py로 만드는 실행 파일
+/*.exe
 .pytest_cache/
 .ruff_cache/
 

@@ -510,3 +510,28 @@ def test_nano_is_shown_in_green(qtbot, themed):
     line.set_result(r, default_table())
     assert "나노 강화제 7.0초" in line.about(line.x_of(f.t + 0.5), LEFT[0] + 3)
     assert "나노 강화제 1" in build_report(r, default_table())
+
+
+def test_first_person_hides_what_the_player_cannot_see(page, qtbot):
+    """1인칭으로 바꾸면 적의 체력과 남의 스킬이 사라지고, 적의 궁극기는 어림한 값이 된다. 우리 팀은 그대로다."""
+    from owc_core.ultguess import SEEN, UltModel
+
+    r = rich_result()
+    page.show_result(r, None)
+    model = UltModel({k: [1.0] * len(SEEN) for k in ("tank", "damage", "support")}, {}, 0.25)
+    page.board.set_result(r, default_table(), model)
+    t = next(f.t for f in r.frames if f.t > 15 and f.hud and r.view_at(f.t) and r.view_at(f.t).pov is not None and all(s.alive for s in f.slots))
+    page.board.show_at(t)
+    me = r.view_at(t).pov
+    foes = [i for i in range(10) if (i < 5) != (me < 5)]
+    before = {i: page.board.cells[i].view for i in range(10)}
+    assert all(before[i].hp is not None and before[i].guess is None for i in foes)
+    page.show_sight(1)
+    after = {i: page.board.cells[i].view for i in range(10)}
+    assert all(after[i].hp is None and after[i].guess is not None and not after[i].status for i in foes)
+    assert all(after[i] == before[i] for i in range(10) if i not in foes)
+    assert "약" in after[foes[0]].charge and "숨겼습니다" in page.board._about(foes[0])
+    assert all(w.isHidden() == (w.slot != me) for w in page.skills.rows) or not page.skills.isVisible()
+    page.board.grab()
+    page.show_sight(0)
+    assert {i: page.board.cells[i].view for i in range(10)} == before

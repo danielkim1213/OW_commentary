@@ -11,7 +11,7 @@ from owc_core.ui.icons import wear
 from owc_core.ui.player import VideoPlayer
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QStackedWidget, QVBoxLayout, QWidget
 
 from ..describe import calls, issue_text, source_text, team
 from ..export import free_path
@@ -26,6 +26,7 @@ from .board import Board
 from .coach import CoachPanel
 from .common import Banner, Elided, Glyph, button, icon_button, label, panel, run
 from .dialogs import ExportDialog, NotesDialog, RenameDialog, WriterDialog
+from .skills import SkillPanel
 from .timeline import Legend, Timeline
 
 STOPPED = "해설 모델이 멈춰"
@@ -124,6 +125,7 @@ class WatchPage(QWidget):
         self._fit_bar()
 
         self.board = Board()
+        self.sight = self._sights()
         self.coach = CoachPanel()
         self.board.rename.connect(self.ask_name)
         self.board.follow.connect(lambda s: self.coach.follow(self._t, s))
@@ -131,6 +133,9 @@ class WatchPage(QWidget):
         self.coach.make.connect(self.ask_writer)
         self.coach.stop.connect(self.stop_writing)
         self._made.connect(self._add)
+        self.skills = SkillPanel()
+        self.skills.go.connect(self.go)
+        self.tabs = self._tabs()
 
         self.dock = QFrame()
         """영상 아래의 조작 줄과 타임라인. 전체 화면에서는 영상 위에 떠 있다가 숨는다."""
@@ -159,10 +164,11 @@ class WatchPage(QWidget):
         side = QVBoxLayout(self.side)
         side.setContentsMargins(0, 0, 0, 0)
         side.setSpacing(12)
-        for w, stretch in ((self.board, 0), (self.coach, 1)):
+        for w, stretch in ((self.board, 0), (self.pages, 1)):
             box = panel()
             lay = QVBoxLayout(box)
             lay.setContentsMargins(12, 12, 12, 12 if w is self.board else 6)
+            lay.addWidget(self.tabs if w is self.pages else self.sight)
             lay.addWidget(w)
             side.addWidget(box, stretch)
         self._lay = QHBoxLayout(self)
@@ -183,6 +189,56 @@ class WatchPage(QWidget):
         row.addWidget(self.notes_button)
         row.addWidget(self.export_button)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def _tabs(self) -> QWidget:
+        """코칭과 스킬을 바꿔 보는 단추. 스킬 기록이 없는 결과에서는 숨긴다."""
+        self.pages = QStackedWidget()
+        row, group = QWidget(), QButtonGroup(self)
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 2)
+        lay.setSpacing(6)
+        self.tab_buttons = []
+        for i, (text, page, about) in enumerate((("코칭", self.coach, "이 선수에게 주는 코칭"), ("스킬", self.skills, "열 명의 스킬 대기시간과 특전"))):
+            self.pages.addWidget(page)
+            b = button(text, "tab", tool_tip=about)
+            b.setCheckable(True)
+            b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            group.addButton(b, i)
+            lay.addWidget(b, 1)
+            self.tab_buttons.append(b)
+        group.idClicked.connect(self.show_tab)
+        self.show_tab(0)
+        return row
+
+    def _sights(self) -> QWidget:
+        """전지적과 1인칭을 바꿔 보는 단추. 누구 시점인지 모르는 영상에서는 숨긴다."""
+        row, group = QWidget(), QButtonGroup(self)
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 2)
+        lay.setSpacing(6)
+        self.sight_buttons = []
+        for i, (text, about) in enumerate((
+            ("전지적", "관전 화면에 나온 것을 모두 보여줍니다"),
+            ("1인칭", "이 선수가 게임 안에서 알 수 있었던 것만 보여줍니다. 적의 궁극기와 스킬은 어림한 값입니다"),
+        )):
+            b = button(text, "tab", tool_tip=about)
+            b.setCheckable(True)
+            b.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+            group.addButton(b, i)
+            lay.addWidget(b, 1)
+            self.sight_buttons.append(b)
+        self.sight_buttons[0].setChecked(True)
+        group.idClicked.connect(self.show_sight)
+        return row
+
+    def show_sight(self, i: int) -> None:
+        self.sight_buttons[i].setChecked(True)
+        self.board.set_first(i == 1)
+        self.skills.set_first(i == 1)
+
+    def show_tab(self, i: int) -> None:
+        self.tab_buttons[i].setChecked(True)
+        self.pages.setCurrentIndex(i)
 
     def _no_video(self) -> QWidget:
         w = QWidget()
@@ -326,8 +382,14 @@ class WatchPage(QWidget):
         self.result, self.items, self._t = r, list(r.commentary), 0.0
         self.video = Path(video) if video and Path(video).is_file() else None
         table = self.models.table()
-        self.board.set_result(r, table)
+        self.board.set_result(r, table, self.models.ult_guess())
+        self.sight.setVisible(any(v.pov is not None for v in r.views))
+        if self.sight.isHidden():
+            self.show_sight(0)
         self.timeline.set_result(r, table)
+        self.skills.set_result(r, table, self.models.skill_guess())
+        self.tabs.setVisible(self.skills.usable)
+        self.show_tab(1 if self.skills.usable and not r.commentary else 0)
         self._show_items()
         self.player.setVisible(self.video is not None)
         self.player.bar.setVisible(self.video is not None)
@@ -355,6 +417,8 @@ class WatchPage(QWidget):
                 "영상 파일이 옮겨졌거나 이름이 바뀌었습니다. 파일을 찾으면 영상과 함께 볼 수 있습니다.", "파일 찾기…",
                 lambda: self.locate.emit(r.video.fingerprint), "warn",
             )
+        elif r.povs:
+            return  # 여러 시점을 합친 정답지다. 한 시점으로 다시 분석하면 오히려 덜 정확해진다
         elif now and now.version != r.model_version:
             was = f"모델 {r.model_version}로" if r.model_version else "모델 없이"
             self.notice.tell(
@@ -391,7 +455,9 @@ class WatchPage(QWidget):
         """다른 화면에서 모델을 바꾼 뒤에 불린다."""
         if self.result:
             self.notice.hide()
-            self.board.set_result(self.result, self.models.table())
+            self.board.set_result(self.result, self.models.table(), self.models.ult_guess())
+            self.skills.set_result(self.result, self.models.table(), self.models.skill_guess())
+            self._tick(self._t)
             self._check_model()
 
     # ------------------------------------------------------------ 시각
@@ -466,6 +532,7 @@ class WatchPage(QWidget):
             return
         self._t = t
         self.board.show_at(t)
+        self.skills.show_at(t)
         self.timeline.set_time(t)
         self.coach.set_time(t)
         self._caption()
@@ -537,6 +604,7 @@ class WatchPage(QWidget):
         big = min(max(self.height() / 780, 0.86), 1.2)
         self.board.set_scale(round(big, 2))
         self.coach.set_scale(round(min(max(big, 0.94), 1.12), 2))
+        self.skills.set_scale(round(min(max(big, 0.94), 1.12), 2))
         # 좁으면 덜 쓰는 것부터 뺀다. 같은 일을 단축키로 할 수 있다
         self.player.volume.setVisible(w >= 1100)
         for x in (self.back, self.ahead):

@@ -235,6 +235,31 @@ def _boosted(seq: list[tuple[float, Mark]], slot: int, cuts: list[float], step: 
     return out
 
 
+EJECT_HP = 0.12
+
+
+def sort_out(statuses: list[StatusSpan], hero, health, antiheal: set[str]) -> tuple[list[StatusSpan], list[StatusSpan]]:
+    """있을 수 없는 표시를 가려낸다. (믿을 것, D.Va의 비상탈출)을 돌려준다.
+
+    hero(t, slot)와 health(t, slot)는 그때의 영웅과 남은 체력 비율이고 모르면 None이다.
+    - D.Va는 메카가 부서지는 순간에도 기절과 같은 별이 뜬다.
+    - 상대 다섯 명을 모두 아는데 치유를 막는 영웅이 없으면 힐밴일 수 없다.
+    """
+    kept, ejects = [], []
+    for x in statuses:
+        if x.kind is StatusKind.STUN and hero(x.start, x.slot) == "dva":
+            low = [v for v in (health(x.start + d, x.slot) for d in (0.0, 0.1, 0.2)) if v is not None]
+            if low and min(low) <= EJECT_HP:
+                ejects.append(x)
+                continue
+        if x.kind is StatusKind.ANTIHEAL:
+            foes = [hero(x.start, i) for i in range(SLOTS) if side_of(i) is not side_of(x.slot)]
+            if all(foes) and not antiheal & set(foes):
+                continue
+        kept.append(x)
+    return kept, ejects
+
+
 NANO_HIDDEN = 15.0
 """칸이 이보다 오래 안 보였으면 앞뒤의 강화를 잇지 않는다."""
 NANO_TIME = 8.5

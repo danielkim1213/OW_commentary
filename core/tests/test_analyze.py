@@ -10,7 +10,7 @@ from owc_core.fixtures import scenario as sc
 from owc_core.fixtures.demo import demo_matcher
 from owc_core.fixtures.synth import stretched, write_video
 from owc_core.hud.text import similarity
-from owc_core.schema import EventType, SegmentKind, ViewKind
+from owc_core.schema import EventType, Heard, SegmentKind, ViewKind
 from owc_core.video import FrameGrabber, VideoError, probe, sample as frames_of
 
 pytestmark = pytest.mark.xdist_group("synth")
@@ -102,3 +102,30 @@ def test_sampling_and_grabbing(synth_video):
         a, b = g.at(30.0), g.at(5.0)
     assert a.shape == (1080, 1920, 3) and cv2.absdiff(a, b).mean() > 5
     assert sc.moment(1).view is ViewKind.NO_GAME
+
+
+class Ears:
+    """소리 모델을 흉내 낸다."""
+
+    def __init__(self, error=None):
+        self.error = error
+
+    def listen(self, path, tick, cancel):
+        if self.error:
+            raise self.error
+        assert tick(0.5)
+        return [Heard(t=3.0, skill=s, other=0.5, enemy=0.5) for s in ("nobody__1", *(f"{h}__1" for h in HERE))]
+
+
+HERE: list[str] = []
+
+
+@pytest.mark.parametrize("error", [None, VideoError("소리가 깨졌습니다")])
+def test_listening_only_adds(result, error):
+    HERE[:] = {s.hero for f in result.frames if abs(f.t - 3) < 2 for s in f.slots if s.hero}
+    path = result.video.path
+    r = analyze(path, Readers(heroes=demo_matcher(), ear=Ears(error)), ocr=False, workers=1)
+    if error:
+        assert r.heard is None and any("소리" in n for n in r.notes) and r.frames
+    else:
+        assert HERE and {h.skill for h in r.heard} == {f"{h}__1" for h in HERE}

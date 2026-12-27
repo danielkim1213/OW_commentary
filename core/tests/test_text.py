@@ -4,7 +4,7 @@ from owc_core.heroes import default_table
 from owc_core.hud.text import clean_name, parse_clock, parse_health, parse_objective, parse_progress, similarity, vote_name
 
 
-@pytest.mark.parametrize("raw,want", [("3:47", 227), ("347", 227), ("3•47", 227), ("3 : 42", 222), ("10:15", 615), ("00羽0", None), ("3:75", None), ("0|47", 47), ("1!23", 83), ("10|15", 615), ("", None), ("abc", None)])
+@pytest.mark.parametrize("raw,want", [("3:47", 227), ("347", 227), ("3•47", 227), ("3 : 42", 222), ("10:15", 615), ("00羽0", None), ("3:75", None), ("0|47", 47), ("1!23", 83), ("10|15", 615), ("", None), ("abc", None), ("| 402", 242), ("! 1:28", 88), ("1 145", 105), ("00:00 1", 0), ("11:45", 705)])
 def test_clock(raw, want):
     assert parse_clock(raw) == want
 
@@ -39,3 +39,8 @@ def test_hero_table():
     assert t.name("brand-new") == "brand-new" and t.name(None) is None
     assert t.mentioned("솔저: 76과 디바, 다시 솔저") == ["soldier-76", "dva"]
     assert t.ults_mentioned("펄스 폭탄이 들어갑니다") == ["tracer"]
+
+
+def test_clipped_objective_is_completed():
+    assert parse_objective("IPOINT UNLOCKS IN") == parse_objective("CONTROL POINT UNLOCKS IN") == "CONTROL POINT UNLOCKS IN"
+    assert parse_objective("ESCORT THE PAYLOAD") == "ESCORT THE PAYLOAD"

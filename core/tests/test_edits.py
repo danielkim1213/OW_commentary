@@ -132,10 +132,10 @@ def test_score_digits_survive_any_font_and_background():
                 box = draw.textbbox((0, 0), str(d), font=font)
                 draw.text((40 - (box[0] + box[2]) / 2, 34 - (box[1] + box[3]) / 2), str(d), font=font, fill=color)
                 cell = np.asarray(img)[:, :, ::-1].astype(np.float32) + rng.normal(0, 6, (68, 80, 3))
-                got = read_digit(np.clip(cell, 0, 255).astype(np.uint8), Side.LEFT)
+                got = read_digit(np.clip(cell, 0, 255).astype(np.uint8), True)
                 assert got in (None, d), (name, d, color, back)
                 assert got == d or name != "segoeuib.ttf"
-    assert read_digit(rng.integers(0, 255, (68, 80, 3)).astype(np.uint8), Side.RIGHT) is None
+    assert read_digit(rng.integers(0, 255, (68, 80, 3)).astype(np.uint8), False) is None
 
 
 def test_text_forms():
@@ -360,3 +360,28 @@ def test_fitting_can_be_stopped():
     with pytest.raises(Stop):
         layout.fit([render(float(t)) for t in (5, 8, 11)], tick=tick)
     assert seen == sorted(seen) and seen[-1] < 0.5
+
+
+def test_one_wrong_percent_is_not_a_cut():
+    """37, 33, 40처럼 한 번 잘못 읽은 점령률이나, 한꺼번에 죽고 되살아난 것은 영상이 끊긴 것이 아니다."""
+    def edit(i, r):
+        r.control = board(r.t, 33 if i == 20 else 30 + i // 3, 90, owner=Side.LEFT) if i % 2 == 0 else None
+        for s, back in ((1, False), (2, False), (6, True), (7, True)):
+            if (i < 24) == back:
+                r.slots[s].bar, r.slots[s].down = BarReading(None, None), True
+    tr = settle(reads(48, edit), 24.0, cuts=[10.0, 12.0])
+    assert not any(f.jump for f in tr.frames)
+    assert sum(e.type is EventType.DEATH for e in find_events(tr.frames, tr.swaps)) == 2
+
+
+def test_blue_team_can_be_on_the_right(fitted):
+    from owc_core.hud.layout import blue_side, load_profile
+
+    p, (fit, _) = load_profile(), (fitted[0], None)
+    c = {i: np.zeros((192, 200, 3), np.uint8) for i in range(10)}
+    for i in c:
+        c[i][:] = (230, 150, 40) if i >= 5 else (40, 110, 235)
+    assert blue_side(c, p) is Side.RIGHT
+    assert blue_side({i: x for i, x in c.items() if i < 5}, p) is Side.RIGHT
+    assert blue_side({i: np.full_like(x, 90) for i, x in c.items()}, p) is None
+    assert blue_side({i: fit.canvas(render(10.0), i) for i in range(10)}, p) is Side.LEFT

@@ -6,15 +6,17 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..schema import SLOTS, side_of
+from ..schema import SLOTS, Side, side_of
 from .control import ControlRead, read_control
+from .digits import WIDE, find_digit
 from .healthbar import BarReading, is_down, read_bar, underline
 from .killfeed import Faces, KillRead, read_feed
-from .layout import SLOT_OK, HudFit, load_profile, portrait_crop, presence, ult_crop
+from .layout import SLOT_OK, HudFit, blue_side, load_profile, portrait_crop, presence, ult_crop
 from .ocr import Ocr, prepare
 from .skill_icons import SkillIcons
 from .skills import Tile
 from .status import NOTHING, Mark, read_mark
+from .numbers import HealthNumbers, health_crop
 from .portrait import HeroMatcher, describe
 from .text import parse_health
 from .ult import ACTIVE, UltReader
@@ -71,6 +73,8 @@ class FrameRead:
     names: list[list[str]] | None = None
     text: dict[str, str] = field(default_factory=dict)
     control: ControlRead | None = None
+    score: tuple[int | None, int | None] = (None, None)
+    """화물을 미는 경기의 점수. 거점을 차지하는 경기의 점수는 control에 있다."""
     zoom: float = 1.0
     tiles: tuple[Tile, ...] = ()
     """보고 있는 선수의 스킬 칸."""
@@ -83,14 +87,17 @@ class HudReader:
 
     def __init__(
         self, ult: UltReader | None = None, heroes: HeroMatcher | None = None, ocr: Ocr | None = None, zoom: ZoomFinder | None = None,
-        icons: SkillIcons | None = None,
+        icons: SkillIcons | None = None, health: HealthNumbers | None = None,
     ):
         self.ult = ult
         self.heroes = heroes
         self.ocr = ocr
         self.zoom = zoom
         self.icons = icons
+        self.health = health
         self._faces = Faces()
+        self._blue = Side.LEFT
+        """파란 팀이 있는 쪽. 마지막으로 뚜렷하게 본 것."""
         self._stack: list[dict[int, list[np.ndarray]]] = [{} for _ in range(SLOTS)]
         self.fit: HudFit | None = None
         """마지막 화면을 읽은 틀. 확대된 화면이면 그만큼 옮긴 틀이고, HUD가 없었으면 None."""
@@ -115,6 +122,7 @@ class HudReader:
         self.fit = fit
         seen = [fit.sees(i) for i in range(SLOTS)]
         canvas = {i: fit.canvas(frame, i) for i in range(SLOTS) if seen[i]}
+        self._blue = blue_side(canvas, p) or self._blue
         slots = [SlotRead(present=0.0, bar=BarReading(None, None), underline=0.0, seen=False) for _ in range(SLOTS)]
         for i, c in canvas.items():
             line, ends = underline(frame, fit, i)
@@ -132,17 +140,21 @@ class HudReader:
             refs = [x for k, x in zip(self.heroes.keys, self.heroes.crops) if k == slots[i].hero] if self.heroes else []
             alive = not slots[i].down and bool(slots[i].bar.fill)
             self._faces.see(t, i, slots[i].hero, portrait_crop(c, p) if alive else None, refs)
-        out = FrameRead(t, hud=True, slots=slots, zoom=zoom, kills=read_feed(frame, fit, self._faces, self.icons))
+        out = FrameRead(t, hud=True, slots=slots, zoom=zoom, kills=read_feed(frame, fit, self._faces, self.icons, self._blue))
+        if self.health and (crop := health_crop(frame, fit)) is not None:
+            out.pov_hp = self.health.read([crop])[0]
         if self.ocr:
             out.pov_name = self._text(frame, fit, "bottom_left", "pov_name")
-            out.pov_hp = parse_health(self._text(frame, fit, "bottom_left", "pov_hp", **HEALTH_LOOK) or "")
+            if self.health is None:
+                out.pov_hp = parse_health(self._text(frame, fit, "bottom_left", "pov_hp", **HEALTH_LOOK) or "")
             if center:
-                out.control = read_control(frame, fit, self.ocr)
+                out.control = read_control(frame, fit, self.ocr, self._blue)
                 if out.control is None:
                     for k in ("objective", "clock_left", "clock_right", "progress_left", "progress_right"):
                         s = self._text(frame, fit, "center", k)
                         if s is not None:
                             out.text[k] = s
+                    out.score = tuple(self._score(frame, fit, k) for k in ("score_left", "score_right"))
             self._last = out
             for i in canvas:
                 self._keep_name(frame, fit, i)
@@ -173,6 +185,11 @@ class HudReader:
         """상자가 화면 밖으로 나갔으면 None."""
         g, b = getattr(fit, group), getattr(load_profile(fit.profile), group)[box]
         return self.ocr.text(prepare(fit.crop(frame, g, b, 3), **look)) if fit.holds(g, b) else None
+
+    def _score(self, frame: np.ndarray, fit: HudFit, box: str) -> int | None:
+        x, y, w, h = load_profile(fit.profile).center[box]
+        b = (x - WIDE, y + 5, w + 2 * WIDE, h - 10)
+        return find_digit(fit.crop(frame, fit.center, b, 2)) if fit.holds(fit.center, b) else None
 
     def _keep_name(self, frame: np.ndarray, fit: HudFit, slot: int) -> None:
         p = load_profile(fit.profile)

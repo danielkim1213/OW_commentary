@@ -11,8 +11,6 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
-from ..schema import Side
-
 SCORE_MIN, LEAD_MIN = 0.60, 0.04
 """실제 화면에서 맞게 읽은 숫자는 99%가 0.73을 넘었고, 숫자가 없는 칸은 0.56을 넘지 못했다."""
 _W, _H = 44, 48
@@ -46,12 +44,12 @@ def _shapes() -> list[np.ndarray]:
     return out
 
 
-def read_digit(cell: np.ndarray, side: Side) -> int | None:
+def read_digit(cell: np.ndarray, blue: bool) -> int | None:
     """점수 칸(기준 크기의 2배, 숫자가 가운데)에 적힌 0~3. 뚜렷하지 않으면 None."""
     f = cv2.copyMakeBorder(cell, 4, 4, 4, 4, cv2.BORDER_REPLICATE).astype(np.float32)
     b, g, r = f[..., 0], f[..., 1], f[..., 2]
     # 거점을 차지한 팀의 칸은 흰 글자, 아닌 팀은 팀 색 글자다. 배경에 따라 잘 보이는 쪽이 다르다
-    looks = (f.min(axis=2), f.max(axis=2), b - r if side is Side.LEFT else r - (b + g) / 2)
+    looks = (f.min(axis=2), f.max(axis=2), b - r if blue else r - (b + g) / 2)
     dy, dx = (f.shape[0] - _H) // 2, (f.shape[1] - _W) // 2
     if min(dy, dx) < 0:
         return None
@@ -62,3 +60,16 @@ def read_digit(cell: np.ndarray, side: Side) -> int | None:
     ]
     order = np.argsort(best)[::-1]
     return int(order[0]) if best[order[0]] >= SCORE_MIN and best[order[0]] - best[order[1]] >= LEAD_MIN else None
+
+
+WIDE_MIN, WIDE_LEAD = 0.75, 0.06
+WIDE = 10
+"""화물 점수판은 가운데 문구의 길이에 따라 양옆으로 몇 화소씩 밀린다. 칸의 양옆으로 이만큼 더 넓게 찾는다 (기준 화소)."""
+
+
+def find_digit(strip: np.ndarray) -> int | None:
+    """점수 칸을 양옆으로 WIDE만큼 더 넓게 자른 것(기준 크기의 2배)에서 0~3을 찾는다. 글자는 팀에 상관없이 희다."""
+    a = strip.astype(np.float32).min(axis=2)
+    best = [float(cv2.matchTemplate(a, t, cv2.TM_CCOEFF_NORMED).max()) for t in _shapes()]
+    order = np.argsort(best)[::-1]
+    return int(order[0]) if best[order[0]] >= WIDE_MIN and best[order[0]] - best[order[1]] >= WIDE_LEAD else None

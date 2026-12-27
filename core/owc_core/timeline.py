@@ -97,7 +97,7 @@ def find_events(frames: list[FrameState], swaps: list[Swap]) -> list[Event]:
             # 주인이 정말 없는 때다. 그 밖에 비어 있는 것은 점수판이 가려져 못 읽은 것이므로 앞의 주인을 이어 둔다
             owner, owner_known = None, True
         if c and c.score_left is not None and c.score_right is not None and (c.score_left, c.score_right) != score:
-            if score is not None:
+            if score is not None and (c.score_left, c.score_right) != (0, 0):  # 0:0은 다음 맵이 시작된 것이다
                 add(f.t, EventType.SCORE, conf=0.6 if f.jump else 1.0, left=c.score_left, right=c.score_right)
             score = (c.score_left, c.score_right)
         g = f.center.objective if f.center else None
