@@ -138,3 +138,14 @@ def test_long_match_is_quick():
     t = time.perf_counter()
     SkillModel({f"{h}__{i}": SkillHabit("x", 12.0, 0.1, 0.05, 0.5, SHARP) for h in ("dva", "sojourn", "reaper", "moira", "lucio") for i in range(4)}).follow(k, heard(*range(5, 1600, 7)))
     assert time.perf_counter() - t < 4
+
+
+def test_kill_feed_names_the_skill():
+    """못 들었어도 그 스킬로 처치했다고 뜨면 방금 쓴 것이다."""
+    def kill(skill):
+        return match(events=[Event(id="e1", t=30, type=EventType.DEATH, slot=1, data={"killer": 6, "skill": skill})])
+    m = model(DEAF)
+    assert ready(kill(WALL), 31, m) < 0.15 < 0.3 < ready(kill("melee"), 31, m)
+    assert ready(kill(WALL), 42, m) > 0.5
+    seen = m.follow(known_to(kill(WALL), 0), ()).at(33, 6, "sojourn")[0].heard
+    assert 27 <= seen <= 30.3

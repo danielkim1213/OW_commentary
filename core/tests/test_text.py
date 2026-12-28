@@ -1,10 +1,10 @@
 import pytest
 
 from owc_core.heroes import default_table
-from owc_core.hud.text import clean_name, parse_clock, parse_health, parse_objective, parse_progress, similarity, vote_name
+from owc_core.hud.text import clean_name, parse_clock, parse_health, parse_meters, parse_objective, parse_progress, similarity, vote_name
 
 
-@pytest.mark.parametrize("raw,want", [("3:47", 227), ("347", 227), ("3•47", 227), ("3 : 42", 222), ("10:15", 615), ("00羽0", None), ("3:75", None), ("0|47", 47), ("1!23", 83), ("10|15", 615), ("", None), ("abc", None), ("| 402", 242), ("! 1:28", 88), ("1 145", 105), ("00:00 1", 0), ("11:45", 705)])
+@pytest.mark.parametrize("raw,want", [("3:47", 227), ("347", 227), ("3•47", 227), ("3 : 42", 222), ("10:15", 615), ("00羽0", None), ("3:75", None), ("0|47", 47), ("1!23", 83), ("10|15", 615), ("", None), ("abc", None), ("| 402", 242), ("! 1:28", 88), ("1 145", 105), ("00:00 1", 0), ("11:45", 705), ("1 336", 216), ("1 3:36", 216), ("0600", 0), ("0612", None), ("0:47", 47)])
 def test_clock(raw, want):
     assert parse_clock(raw) == want
 
@@ -12,6 +12,13 @@ def test_clock(raw, want):
 @pytest.mark.parametrize("raw,want", [("11.72미터", "11.72미터"), ("1172미터", "11.72미터"), ("10 90미터", "10.90미터"), ("47%", "47%"), ("47%|", "47%"), ("47 0/0", "47%"), ("100%", "100%"), ("1.47%", None), ("120%", None), ("미터", None)])
 def test_progress(raw, want):
     assert parse_progress(raw) == want
+
+
+def test_distance_keeps_both_ways_to_read_a_border():
+    assert parse_meters("79.81m") == [(79.81, 0.0)] and parse_meters("") == [] and parse_meters("47%") == []
+    assert parse_meters("1 79.81m")[0][0] == 79.81 and {v for v, _ in parse_meters("1 79.81m")} == {79.81, 179.81}
+    assert parse_meters("172.30m")[0][0] == 172.3 and {v for v, _ in parse_meters("172.30m")} == {72.3, 172.3}
+    assert parse_meters("51 '20m")[0][0] == 51.2
 
 
 @pytest.mark.parametrize("raw,want", [("455 525", (455, 525)), ("0/700", (0, 700)), ("| 7OO 700", (700, 700)), ("1 75 175", None), ("1 75", None), ("525", None)])

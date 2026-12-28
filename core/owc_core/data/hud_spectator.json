@@ -15,10 +15,10 @@
   "center": {
     "score_left": [727, 31, 49, 46],
     "clock_left": [781, 31, 85, 25],
-    "progress_left": [781, 57, 85, 23],
+    "progress_left": [773, 57, 101, 23],
     "objective": [871, 31, 181, 48],
     "clock_right": [1054, 31, 85, 25],
-    "progress_right": [1054, 57, 85, 23],
+    "progress_right": [1047, 57, 99, 23],
     "score_right": [1143, 31, 50, 46],
     "track": [720, 90, 480, 70]
   },

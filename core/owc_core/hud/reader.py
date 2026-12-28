@@ -7,8 +7,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..schema import SLOTS, Side, side_of
-from .control import ControlRead, read_control
-from .digits import WIDE, find_digit
+from .control import ControlRead, burning, read_control
+from .digits import WIDE, find_digit, unframe
 from .healthbar import BarReading, is_down, read_bar, underline
 from .killfeed import Faces, KillRead, read_feed
 from .layout import SLOT_OK, HudFit, blue_side, load_profile, portrait_crop, presence, ult_crop
@@ -18,7 +18,7 @@ from .skills import Tile
 from .status import NOTHING, Mark, read_mark
 from .numbers import HealthNumbers, health_crop
 from .portrait import HeroMatcher, describe
-from .text import parse_health
+from .text import parse_health, parse_progress
 from .ult import ACTIVE, UltReader
 from .zoom import ZoomFinder
 
@@ -34,6 +34,7 @@ NAME_LOOKS = (
     (2, 6, dict(luma=True, gamma=1.4)),
 )
 """(자르는 배율, 키우는 배율, 다듬는 방법). 이름은 글자가 작아 서로 다르게 다듬은 그림으로 읽어 다수결로 정한다."""
+RETRY_LOOKS = (dict(gamma=1.6), dict(luma=True, gamma=0.7))
 HEALTH_LOOK = dict(gamma=1.6, tilt=0.04)
 """화면 아래 왼쪽 체력 숫자는 오른쪽 위로 살짝 기울어져 있어서 바로 세워야 잘 읽힌다."""
 
@@ -75,6 +76,8 @@ class FrameRead:
     control: ControlRead | None = None
     score: tuple[int | None, int | None] = (None, None)
     """화물을 미는 경기의 점수. 거점을 차지하는 경기의 점수는 control에 있다."""
+    late: bool | None = None
+    """화물을 미는 경기에서 추가 시간인지. 점수판을 읽지 않은 화면에서는 None."""
     zoom: float = 1.0
     tiles: tuple[Tile, ...] = ()
     """보고 있는 선수의 스킬 칸."""
@@ -148,19 +151,29 @@ class HudReader:
             if self.health is None:
                 out.pov_hp = parse_health(self._text(frame, fit, "bottom_left", "pov_hp", **HEALTH_LOOK) or "")
             if center:
-                out.control = read_control(frame, fit, self.ocr, self._blue)
-                if out.control is None:
-                    for k in ("objective", "clock_left", "clock_right", "progress_left", "progress_right"):
-                        s = self._text(frame, fit, "center", k)
-                        if s is not None:
-                            out.text[k] = s
-                    out.score = tuple(self._score(frame, fit, k) for k in ("score_left", "score_right"))
+                out.control, out.text, out.score, out.late = self.read_center(frame, fit)
             self._last = out
             for i in canvas:
                 self._keep_name(frame, fit, i)
             if max(len(v) for s in self._stack for v in s.values() or [[]]) >= NAME_STACK:
                 self.finish()
         return out
+
+    def read_center(self, frame: np.ndarray, fit: HudFit) -> tuple[ControlRead | None, dict[str, str], tuple[int | None, int | None], bool | None]:
+        """가운데 점수판. (거점을 차지하는 경기의 점수판, 화물을 미는 경기의 글자, 그 점수, 추가 시간인지)."""
+        control = read_control(frame, fit, self.ocr, self._blue)
+        if control is not None:
+            return control, {}, (None, None), None
+        found = {k: self._text(frame, fit, "center", k, framed=k != "objective") for k in ("objective", "clock_left", "clock_right", "progress_left", "progress_right")}
+        for k in ("progress_left", "progress_right"):
+            # 숫자 하나를 놓치면 엉뚱한 거리가 된다. 형식에 안 맞으면 다르게 다듬어 다시 읽는다
+            for look in RETRY_LOOKS:
+                if not found[k] or parse_progress(found[k]):
+                    break
+                again = self._text(frame, fit, "center", k, framed=True, **look)
+                found[k] = again if again and parse_progress(again) else found[k]
+        score = tuple(self._score(frame, fit, k) for k in ("score_left", "score_right"))
+        return None, {k: s for k, s in found.items() if s is not None}, score, burning(frame, fit)
 
     def finish(self) -> None:
         """모아 둔 이름표를 읽어 마지막 화면의 결과에 넣는다. 구간을 다 읽은 뒤에도 부른다."""
@@ -181,10 +194,13 @@ class HudReader:
         self._misses = 0 if z else self._misses + 1
         return z
 
-    def _text(self, frame: np.ndarray, fit: HudFit, group: str, box: str, **look) -> str | None:
-        """상자가 화면 밖으로 나갔으면 None."""
+    def _text(self, frame: np.ndarray, fit: HudFit, group: str, box: str, framed: bool = False, **look) -> str | None:
+        """상자가 화면 밖으로 나갔으면 None. framed는 글자 옆에 칸의 테두리가 함께 잘리는 상자다."""
         g, b = getattr(fit, group), getattr(load_profile(fit.profile), group)[box]
-        return self.ocr.text(prepare(fit.crop(frame, g, b, 3), **look)) if fit.holds(g, b) else None
+        if not fit.holds(g, b):
+            return None
+        img = fit.crop(frame, g, b, 3)
+        return self.ocr.text(prepare(unframe(img) if framed else img, **look))
 
     def _score(self, frame: np.ndarray, fit: HudFit, box: str) -> int | None:
         x, y, w, h = load_profile(fit.profile).center[box]

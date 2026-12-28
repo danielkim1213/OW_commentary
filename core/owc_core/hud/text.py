@@ -15,6 +15,9 @@ _NAME_LIKE = str.maketrans({"!": "I", "|": "I", "$": "S", "€": "E", "@": "A"})
 
 
 LONG_GOALS = ("CONTROL POINT UNLOCKS IN", "FLASHPOINT UNLOCKS IN")
+_FACING = (("ESCORT THE PAYLOAD", "STOP THE PAYLOAD"), ("화물을 호위하십시오", "화물 운송을 막으십시오"))
+FACING_GOALS = {a: b for x, y in _FACING for a, b in ((x, y), (y, x))}
+"""같은 때 상대 팀의 화면에 나오는 목표."""
 
 
 def parse_clock(raw: str) -> float | None:
@@ -23,6 +26,8 @@ def parse_clock(raw: str) -> float | None:
     raw = re.sub(r"^\s*[|!\\/]\s+(?=\d)|(?<=\d)\s+[|!\\/1]\s*$", "", raw)
     # 쌍점이 1로 읽히면 '1 145'처럼 한 글자 많아진다
     raw = re.sub(r"^\s*(\d)\s+1(\d{2})\s*$", r"\1:\2", raw)
+    # 앞에 떨어져 있는 1은 테두리다. 그대로 두면 '1 336'이 13분 36초가 된다
+    raw = re.sub(r"^\s*1\s+(?=\d\D?\d{2}\s*$)", "", raw)
     s = re.sub(r"\s+", "", raw)
     # 숫자와 숫자 둘 사이의 세로줄은 1이 아니라 쌍점이다. 1로 바꾸면 '0|47'이 1분 47초가 된다
     s = re.sub(r"(?<!\d)(\d{1,2})[|!lI](\d{2})(?!\d)", r"\1:\2", s).translate(_DIGIT_LIKE)
@@ -32,6 +37,9 @@ def parse_clock(raw: str) -> float | None:
     minutes, seconds = int(m.group(1)), int(m.group(2))
     if seconds >= 60 or minutes > 15:
         return None
+    # 분 앞에 0을 붙여 쓰는 것은 멈춘 시계 '00:00'뿐이다. '0600'은 6분이 아니라 그 0을 잘못 읽은 것이다
+    if minutes and m.group(1)[0] == "0":
+        return None if seconds else 0.0
     return float(minutes * 60 + seconds)
 
 
@@ -58,6 +66,36 @@ def parse_progress(raw: str) -> str | None:
     if m and int(m.group(1)) <= 100:
         return f"{int(m.group(1))}%"
     return None
+
+
+def parse_meters(raw: str) -> list[tuple[float, float]]:
+    """화물 거리로 읽을 수 있는 값들과 그 값의 의심스러운 정도.
+
+    칸의 테두리가 1로 읽히면 '1 79.81m'가 179.81이 된다. 한 장만 보고는 가릴 수 없어 둘 다 돌려주고, 앞뒤 화면과 맞는 쪽을 고르게 한다.
+    """
+    out: dict[float, float] = {}
+    whole = parse_progress(raw)
+    if whole and whole.endswith("미터"):
+        out[float(whole[:-2])] = 0.0
+    else:
+        # 소수점이나 숫자 사이에 티가 끼었다
+        digits = re.sub(r"\D", "", raw.translate(_DIGIT_LIKE))
+        if 3 <= len(digits) <= 5 and re.search(r"\d\D*[mM미터]", raw):
+            out[int(digits) / 100] = 1.6
+    # 1과 다음 숫자가 떨어져 있으면 테두리였을 가능성이 더 크다
+    edge = re.match(r"\s*[1lI|!/\\]\s+(?=\d)", raw)
+    bare = parse_progress(raw[edge.end():]) if edge else None
+    if bare and bare.endswith("미터") and float(bare[:-2]) not in out:
+        out = {v: doubt + 1.0 for v, doubt in out.items()} | {float(bare[:-2]): 0.0}
+    for v, doubt in list(out.items()):
+        if v >= 100:
+            out.setdefault(round(v % 100, 2), doubt + 0.5)
+    return sorted(out.items(), key=lambda x: x[1])
+
+
+def is_wait(goal: str | None) -> bool:
+    """거점이 열리기를 기다리는 때의 안내인지. 목표가 아니다."""
+    return bool(goal) and any(x in goal for x in ("UNLOCKS IN", "활성화까지"))
 
 
 def parse_objective(raw: str) -> str | None:

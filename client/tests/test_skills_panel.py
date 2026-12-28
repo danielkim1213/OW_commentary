@@ -130,7 +130,7 @@ def test_first_person_shows_guessed_enemy_skills(page):
     (g,) = row.view.skills
     assert g.name == "적의 스킬" and g.ready < 0.3 and g.heard == pytest.approx(t, abs=0.3)
     assert any("적의 스킬 소리" in x[2] for x in page.skills.recent.rows)
-    assert "소리가 난 것 같습니다" in about_guess(g, t + 2) and "적의 스킬 준비됐을 가능성" in row.accessibleName()
+    assert "이 스킬을 쓴 것 같습니다" in about_guess(g, t + 2) and "적의 스킬 준비됐을 가능성" in row.accessibleName()
     me = page.skills._me
     assert [w.slot for w in page.skills.rows if not w.isHidden()] == sorted((me, foe))  # 어림할 스킬이 없는 적은 숨긴다
     assert not page.grab().isNull()

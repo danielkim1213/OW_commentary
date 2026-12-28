@@ -40,7 +40,8 @@ from .video import MIN_HEIGHT, FrameGrabber, VideoError, find_cuts, find_pauses,
 Progress = Callable[[float, str], None]
 
 HZ = 2.0
-CENTER_EVERY = 1.0
+CENTER_EVERY = 0.5
+"""가운데 점수판을 읽는 간격(초). 1초마다 읽으면 점수나 추가 시간이 바뀌는 때를 1초쯤 늦게 안다."""
 FIT_WINDOW = 300.0
 FIT_FRAMES = 24
 PART = 20.0

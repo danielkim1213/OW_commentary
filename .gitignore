@@ -50,3 +50,6 @@ OW_commentary_data/
 *.owcpkg
 *.sqlite
 *.db
+
+#git ignore 자신
+.gitignore

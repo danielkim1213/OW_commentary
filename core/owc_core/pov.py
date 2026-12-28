@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from .abilities import Look, Use, drop_early_majors, find_uses, settle_perks, unmask
-from .extra import extra
+from .extra import extra, wait_begins
 from .hud import abilities as hud
 from .hud.abilities import IconFinder, NumberReader, TileState
 
@@ -23,7 +23,6 @@ SURVEY = 1.0
 """칸의 자리와 그림을 살피는 간격(초)."""
 NEAR, FAR = 3.0, 12.0
 """영웅을 정할 때 앞뒤로 보는 시간. 칸이 모두 대기 중이면 FAR까지 넓힌다."""
-LONGER, SHORTER = 1.3, 0.75
 JOIN = 8.0
 """같은 영웅인데 이보다 짧게 끊겼으면 잇는다(초)."""
 BEFORE = 10.0
@@ -113,13 +112,13 @@ class PovReader:
             i0, i1 = np.searchsorted(t, (a, b))
             self._read(log, h, columns[h], range(int(i0), int(i1)), marks[h])
         log.perks = picks_of(marks)
-        drop_odd(log.skills)
         log.skills = drop_doubles(drop_cancelled(log.skills))
         mark_ends(log.skills)
         log.skills.sort(key=lambda s: s.use.t)
         return log
 
-    def _read(self, log: PovLog, hero: str, columns: list[Column], frames: range, marks: tuple[list, list]) -> None:
+    def _look(self, hero: str, columns: list[Column], frames: range, marks: tuple[list, list]) -> list[list[Look]]:
+        """한 영웅을 하는 동안 칸마다 본 것. 1초마다 본 특전은 marks에 붙인다."""
         looks: list[list[Look]] = [[] for _ in columns]
         crops: list[np.ndarray] = []
         cells = []
@@ -141,7 +140,10 @@ class PovReader:
         for i, row in zip(frames, cells):
             for j, (cell, charges) in enumerate(row):
                 looks[j].append(Look(self._t[i], cell.state, cell.fill, next(numbers), charges))
-        looks = [unmask(x) for x in looks]
+        return looks
+
+    def _read(self, log: PovLog, hero: str, columns: list[Column], frames: range, marks: tuple[list, list]) -> None:
+        looks = [unmask(x) for x in washed(self._look(hero, columns, frames, marks))]
         uses = [find_uses(x) for x in looks]
         cut_by_ult(looks, uses)
         split_shared(looks, uses)
@@ -213,37 +215,51 @@ def fix_shifted(skills: list[SkillLog], seen: dict[int, set[str]]) -> None:
             x.skill = fits[0]
 
 
-def drop_odd(skills: list[SkillLog]) -> None:
-    """혼자만 짧거나 길게 잰 대기시간을 바로잡는다. 훨씬 긴 것은 칸이 가려졌거나, 자원을 쓰는 칸(방어 매트릭스)이 천천히 차는 것을 잘못 잰 것이다."""
-    times = defaultdict(list)
-    for x in skills:
-        if x.use.cooldown:
-            times[x.skill].append(x.use.cooldown)
-    for x in skills:
-        u, v = x.use, times[x.skill]
-        if len(v) < 4 or not u.cooldown:
-            continue
-        usual = float(np.median(v))
-        alike = np.mean([abs(c - u.cooldown) <= 0.1 * u.cooldown for c in v])
-        # 처음부터 짧은 수를 센 것은 정말 짧은 것이다. 켜져 있느라 앞의 숫자를 못 본 것과 가리게 누른 때부터 잰다
-        short = u.shown is not None and u.back is not None and u.shown <= np.ceil(u.cooldown + 0.2) and u.back - u.t <= u.shown + 0.6
-        if u.cooldown < SHORTER * usual and alike < 0.15 and len(v) >= 6 and u.back is not None and not short:
-            # 여우길 위에서 처음부터 끝까지 빨리 돈 것이다. 원래 시간과, 실제로 돌아온 때를 함께 남긴다
-            a = u.until or u.t
-            u.cooldown, u.moves = usual, ((round(a, 2), round(a + usual, 2)), (round(a + 0.5, 2), u.back))
-        if u.cooldown <= LONGER * usual:
-            continue
-        u.cooldown, u.moves = None, ()
-        if u.back is not None and u.back - (u.until or u.t) > LONGER * usual:
-            u.back = round((u.until or u.t) + usual, 2)
-
-
 def mark_ends(skills: list[SkillLog]) -> None:
     """끝나야 대기시간이 도는 스킬은 켜진 칸이 가려져 끝난 때를 못 봐도, 돌아온 때에서 대기시간을 빼면 알 수 있다. 부스터로 나는 동안을 대기 중으로 적지 않게 한다."""
     for x in skills:
         u = x.use
         if extra()["waits"].get(x.skill) == "end" and u.until is None and u.back is not None and u.cooldown and not u.moves and u.back - u.cooldown - u.t > 0.4:
             u.until = round(u.back - u.cooldown, 2)
+    known: dict[str, list[float]] = defaultdict(list)
+    for x in skills:
+        if x.use.cooldown and x.use.left is None:
+            known[x.skill].append(x.use.cooldown)
+    for x in skills:
+        late_start(x.use, x.skill, known[x.skill])
+
+
+def late_start(u: Use, skill: str, known: list[float]) -> None:
+    """남은 시간이 그 스킬의 재사용 대기시간보다 길 수는 없다. 길게 적혔으면 대기가 도는 때를 이르게 본 것이니 끝나는 때에서 되짚는다."""
+    end = max((e for a, e in u.moves if u.counted is None or a <= u.counted), default=None) if u.moves else u.back
+    if end is None or u.left is not None or isinstance(extra()["waits"].get(skill), (int, float)):
+        return
+    wait = end - wait_begins(skill, u.t, u.until)
+    size = {c: sum(abs(c - k) <= 0.15 for k in known) for c in known}
+    usual = [c for c, n in size.items() if n >= max(3, len(known) * 0.15)]
+    # 이르게 본 것이 여럿이면 그것도 한 무리가 된다. 바로 아래에 비슷하게 큰 무리가 있으면 그쪽이 진짜다
+    usual = [c for c in usual if not any(0.25 < c - k <= 1.3 and size[k] >= size[c] * 0.5 for k in usual)]
+    # 남은 초가 적힌 뒤에 돌기 시작했을 수는 없다
+    usual = [c for c in usual if u.counted is None or end - c <= u.counted + 0.15]
+    if not usual or any(abs(wait - c) <= 0.15 or c > wait and c - wait < 0.5 for c in usual):
+        return
+    over = min((wait - c for c in usual if c < wait), default=0.0)
+    if not 0.15 < over <= (1.6 if u.counted else 0.6):
+        return
+    if u.until is not None or over <= 0.6 or extra()["waits"].get(skill) == "end":
+        u.until = round((u.until or u.t) + over, 2)
+
+
+def washed(looks: list[list[Look]]) -> list[list[Look]]:
+    """죽을 때처럼 화면 전체가 팀 색으로 물들면 모든 칸이 켜진 것처럼 보인다. 그런 화면은 못 읽은 것으로 둔다."""
+    if len(looks) < 3:
+        return looks
+    out = [list(c) for c in looks]
+    for i, row in enumerate(zip(*looks)):
+        if all(x.state is TileState.ACTIVE for x in row):
+            for c, x in zip(out, row):
+                c[i] = Look(x.t, None, None, None, None)
+    return out
 
 
 def cut_by_ult(looks: list[list[Look]], uses: list[list[Use]]) -> None:
@@ -287,6 +303,8 @@ def drop_cancelled(skills: list[SkillLog]) -> list[SkillLog]:
 
     def cancelled(x: SkillLog) -> bool:
         u, v = x.use, share.get(x.skill, [])
+        if x.skill not in extra()["aimed"]:
+            return False
         return u.cooldown is None and u.left is None and u.until is not None and u.back is not None and u.back - u.until <= 0.3 and len(v) >= 4 and np.mean(v) >= 0.6
 
     return [x for x in skills if not cancelled(x)]

@@ -61,7 +61,7 @@ def about_guess(g: SkillGuess, t: float) -> str:
     """어림한 스킬 칩 위에 마우스를 올렸을 때의 설명."""
     lines = [g.name, f"지금 쓸 수 있을 가능성 {guess_text(g)}"]
     if g.heard is not None:
-        lines.append(f"{t - g.heard:.0f}초 전에 이 스킬 소리가 난 것 같습니다")
+        lines.append(f"{t - g.heard:.0f}초 전에 이 스킬을 쓴 것 같습니다")
     elif UNLIKELY < g.ready < LIKELY:
         lines.append("뚜렷한 소리를 듣지 못해 확실하지 않습니다")
     return "\n".join([*lines, f"쓰면 보통 {g.cooldown:.0f}초 뒤에 돌아옵니다"])

@@ -14,6 +14,7 @@ from pydantic import Field
 from .pov import PovLog
 from .extra import extra
 from .hud.status import sort_out
+from .hud.text import FACING_GOALS
 from .meters import CHARGED, with_numbers
 from .schema import (
     SLOTS, AnalysisResult, Base, Event, EventType, HealthLine, KitSkill, PerkPick, Roster, SkillUse, ValueLine, VideoInfo, ViewKind, WeaponCharge, side_of,
@@ -188,7 +189,16 @@ def result_for(m: MatchTruth, base: AnalysisResult, who: str, info: VideoInfo) -
         p = seat(t).get(i)
         return p.hero_at(t) if p else None
 
+    # 목표 문구는 녹화한 선수의 팀에 따라 '호위'와 '저지'로 갈린다. 상대 팀이면 뒤집는다
+    recorder = next((p.name for p in m.players if p.video == base.video.name), who)
+
+    def goal(t: float, text: str | None) -> str | None:
+        a, b = slot(recorder, t), slot(who, t)
+        return FACING_GOALS.get(text, text) if a is not None and b is not None and side_of(a) is not side_of(b) else text
+
     for f in r.frames:
+        if f.center:
+            f.center.objective = goal(f.t, f.center.objective)
         f.pov = slot(who, f.t) if f.hud else None
         for i, s in enumerate(f.slots):
             s.hero = hero(f.t, i) or s.hero
@@ -201,6 +211,8 @@ def result_for(m: MatchTruth, base: AnalysisResult, who: str, info: VideoInfo) -
     for e in events:
         if "hero" in e.data and e.slot is not None:
             e.data["hero"] = hero(e.t, e.slot) or e.data["hero"]
+        if e.type is EventType.OBJECTIVE:
+            e.data |= {k: goal(e.t, e.data[k]) for k in ("before", "after") if k in e.data}
     for p in m.players:
         for a, b in zip(p.heroes, p.heroes[1:]):
             i = slot(p.name, b.start)

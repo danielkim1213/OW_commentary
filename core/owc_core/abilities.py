@@ -9,10 +9,12 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 import numpy as np
 
+from .explain import explain
 from .hud.abilities import TileState
 
 HOLD = 2
@@ -29,6 +31,8 @@ SHORT = 3.5
 SPLIT = 0.35
 EARLY = 3.0
 """영웅이 바뀐 때는 이만큼 늦게 알 수 있다(초)."""
+UNKNOWN = 5.0
+"""대기시간을 한 번도 못 잰 칸에 어림으로 쓰는 값."""
 UNSEEN = 6.0
 """쓰는 순간을 놓쳤을 때, 대기가 시작된 때에서 이만큼 앞까지 칸이 쓸 수 있던 모습을 찾는다(초)."""
 TICK = 0.4
@@ -71,6 +75,8 @@ class Use:
     gains: tuple[float, ...] = ()
     """충전식이면 다음에 쓰기 전까지 횟수가 하나씩 늘어난 때."""
     moves: tuple[tuple[float, float], ...] = ()
+    counted: float | None = None
+    """남은 초가 처음 또렷이 적힌 때. 대기는 늦어도 이때부터 돈다."""
     shown: int | None = None
     """대기하는 동안 적힌 가장 큰 초. 빨리 도는 것(5부터 빨리 센다)과 정말 짧은 것(2부터 센다)을 가린다."""
     """도중에 대기시간이 줄었으면 (그때부터, 끝나는 때)들. 충전식은 다 쓴 동안의 것이다."""
@@ -110,7 +116,187 @@ def is_charged(looks: list[Look]) -> bool:
 
 def find_uses(looks: list[Look]) -> list[Use]:
     """시간 순서로 읽은 한 칸에서 스킬을 쓴 때를 찾는다. 같은 영웅을 하는 동안의 것만 넘겨야 한다."""
-    return _by_charges(looks) if is_charged(looks) else _by_state(looks)
+    return _by_charges(looks) if is_charged(looks) else _settled(_by_state(looks), looks)
+
+
+def _lengths(uses: list[Use]) -> Callable[[float], list[float]]:
+    """그 무렵 이 칸에서 잰 대기시간들. 특전이나 옆으로 밀린 칸 때문에 도중에 달라질 수 있다."""
+    told = [(u.t, u.cooldown) for u in uses if u.cooldown]
+    sure = {u.cooldown for u in uses if u.cooldown and u.shown and abs(u.cooldown - u.shown) <= 0.5}
+    memo: dict[int, list[float]] = {}
+
+    def near(t: float) -> list[float]:
+        k = int(t // 5)
+        if k not in memo:
+            v = [c for _, c in sorted(told, key=lambda q: abs(q[0] - t))[:7]]
+            out: list[float] = []
+            for c in v:
+                same = [d for d in v if abs(c - d) < 0.5]
+                if (len(same) >= 2 or c in sure) and not any(abs(c - o) < 0.5 for o in out):
+                    out.append(float(np.median(same)))
+            memo[k] = out or [float(np.median(v))]
+        return memo[k]
+
+    return near
+
+
+def _settled(first: list[Use], looks: list[Look]) -> list[Use]:
+    """규칙으로 찾은 것에서 대기시간의 길이만 배우고, 언제 쓰고 돌아왔는지는 본 것 전체를 가장 잘 설명하는 순서로 다시 정한다."""
+    if not first:
+        return first
+    if any(u.cooldown for u in first):
+        near = _lengths(first)
+    elif any(x.number for x in looks):
+        # 끝까지 제대로 센 적이 없으면(여우길에서 한 번만 썼다) 적힌 가장 큰 초를 길이로 본다
+        told = Counter(x.number for x in looks if x.number and x.state is TileState.COOLING or x.number and x.state is TileState.BLOCKED)
+        most = max((n for n, k in told.items() if k >= 3), default=0)
+        if sum(told.values()) < 8 or most < 2 or told[most - 1] < 2:
+            return first
+        near = lambda _t: [float(most)]
+    else:
+        near = lambda _t: [UNKNOWN]
+    # 켜진 동안이 긴데도 누른 때부터 대기시간만큼 지나 돌아왔으면, 쓰는 중에도 대기시간이 도는 스킬이다
+    long = [(u.until - u.t, abs(u.back - u.t - u.cooldown) < 0.7 < abs(u.back - u.until - u.cooldown)) for u in first if u.cooldown and u.until and u.back and u.until - u.t > 0.9]
+    glow = max(x for x, _ in long) if len(long) >= 3 and np.mean([same for _, same in long]) > 0.6 else 0.0
+    path = explain(looks, near, hold=float(np.mean([u.cooldown is None for u in first])) > 0.5, glow=glow)
+    times, ticks = [x.t for x in looks], _ticks(looks)
+    marks = [t for t, _ in ticks]
+    out: list[Use] = []
+    now: Use | None = None
+    steps: list[tuple[float, float]] = []  # 대기 중 (그때부터, 끝나는 때). 맞히거나 여우길이면 앞당겨지고, 라운드가 끝나 느려지면 늦춰진다
+    prev, end = "R", None
+
+    def close(t: float, wiped: bool = False) -> None:
+        """이번에 쓴 것이 끝났다. wiped는 대기가 남았는데 갑자기 쓸 수 있게 된 것."""
+        nonlocal now
+        if now is None:
+            return
+        if not steps:
+            now.until = now.back = round(t, 2)
+            now = None
+            return
+        fine = _finest(steps, ticks[bisect_left(marks, steps[0][0] - 0.2) : bisect_right(marks, steps[-1][1] + 0.4)], looks[bisect_left(times, steps[0][0]) : bisect_right(times, max(t, steps[-1][1]))])
+        a = now.until or now.t
+        if t < fine[-1][1] - 0.2:
+            # 쓸 수 있는 모습을 본 때보다 늦게 끝났을 수는 없다. 남은 초가 있다가 갑자기 돌아온 것이면 그 순간에 끝난 것이다
+            b, e = (t, t) if wiped else steps[-1]
+            fine.append((round(max(b, fine[-1][0] + 0.1), 2), round(min(e, t), 2)))
+        now.back = fine[-1][1]
+        whole = fine[0][1]
+        counted = any(x.number for x in looks[bisect_left(times, a) : bisect_right(times, now.back)])
+        if len(fine) == 1 and not counted and whole - a < 2:
+            # 남은 초가 적힌 적이 없으면 대기한 것이 아니라 켜 둔 칸이 흐려졌던 것이다. 들고 있던 방벽은 그동안에도 켜져 있었다
+            now.until = now.back
+        elif len(fine) == 1 and whole - a <= 0.4:
+            now.until = now.until or now.back
+        else:
+            # 끝나고부터 도는 스킬과 누르고부터 도는 스킬이 있어 둘 다 견준다. 알던 길이와 다르면 이번에 잰 것을 쓴다
+            off, c = min((abs(whole - x - c), c) for c in near(now.t) for x in {now.t, a})
+            now.cooldown = round(c if off <= 0.5 else max(whole - a, 0.1), 1)
+            now.counted = next((x.t for x in looks[bisect_left(times, a) : bisect_right(times, now.back)] if x.number and x.state in (TileState.COOLING, TileState.BLOCKED) and -0.4 <= x.number - (whole - x.t) <= 1.3), None)
+        now.moves = tuple(fine) if len(fine) > 1 else ()
+        if glow:
+            # 켜진 채로 대기시간이 돈다. 다른 스킬 때문에 잠깐 막혀 숫자가 보여도 다시 켜지면 아직 쓰는 중이다
+            stop = min(now.t + glow + 0.5, now.back - 0.8)
+            shine = [x.t for x in looks[bisect_left(times, now.t) : bisect_right(times, stop)] if x.state is TileState.ACTIVE and not x.number]
+            now.until = round(shine[-1] + 0.1, 2) if len(shine) >= 2 else None
+        now = None
+
+    for t, s, e in path:
+        again = s == "D" and prev == "D" and e > end + 0.35
+        if s == "R":
+            if prev != "R":
+                close(t, prev == "D" and end - t > 0.3)
+        elif prev == "R" or again or s == "L" and prev == "D":
+            if prev == "D":
+                close(t, end - t > 0.3)
+            now, steps = Use(round(t, 2)), []
+            out.append(now)
+        if s == "D":
+            if prev == "L" and now is not None:
+                now.until = round(t, 2)
+            if not steps or abs(e - steps[-1][1]) > 0.25:
+                steps.append((t, e))
+        prev, end = s, e
+    if now is not None:
+        close(path[-1][0] if end is None else max(path[-1][0], end + 1))
+        if prev == "L":
+            out[-1].back = None  # 끝나는 것을 못 봤다
+
+    def shown(u: Use) -> bool:
+        """쓴 흔적(켜진 칸이나 남은 초)이 있는가. 칸이 잠깐 흐려졌을 뿐인 것을 가린다."""
+        part = looks[bisect_left(times, u.t) : bisect_right(times, u.back if u.back is not None else times[-1])]
+        return any(x.number or x.state is TileState.ACTIVE for x in part)
+
+    out = [u for u in out if shown(u)]
+    for k, u in enumerate(out):
+        # 칸이 안 보이던 사이에 썼으면 처음 보인 때가 아니라, 남은 초에서 거꾸로 센 때가 쓴 때다
+        i = bisect_left(times, u.t)
+        if u.until is not None and u.until - u.t > 0.3 or u.back is None or u.cooldown is None or any(x.state or x.number is not None for x in looks[max(i - 6, 0) : i]):
+            continue
+        whole = u.moves[0][1] if u.moves else u.back
+        full = min(near(u.t), key=lambda c: abs(u.cooldown - c)) if u.cooldown else 0.0
+        if full - (whole - u.t) > 0.6:
+            before = [x.t for x in looks[:i] if x.state is TileState.READY]
+            least = max(before[-1] if before else 0.0, out[k - 1].back or 0.0 if k else 0.0)
+            u.t, u.until, u.cooldown = round(max(whole - full, least, 0.0), 2), None, round(full, 1)
+    return out
+
+
+def _finest(steps: list[tuple[float, float]], ticks: list[tuple[float, float]], looks: list[Look]) -> list[tuple[float, float]]:
+    """대기 중 (그때부터, 끝나는 때)를 숫자가 바뀐 순간으로 곱게 다듬는다. steps는 어림한 순서.
+
+    숫자가 바뀐 순간이 가장 정확하지만 못 읽은 숫자가 많으면 어림이 낫다. 만들어 본 것 가운데 적힌 초와 가장 잘 맞는 것을 쓴다.
+    """
+
+    def at(t: float, way: list[tuple[float, float]]) -> float:
+        return next((e for a, e in reversed(way) if a <= t), way[0][1])
+
+    told = [(a, e) for a, e in ticks if abs(e - at(a + 0.2, steps)) <= 1.1]
+    told = [x for k, x in enumerate(told) if len(told) == 1 or any(0 <= j < len(told) and abs(told[j][1] - x[1]) <= 0.65 for j in (k - 1, k + 1))]
+    told = [x for k, x in enumerate(told) if not (0 < k < len(told) - 1 and x[1] < min(told[k - 1][1], told[k + 1][1]) - STEP)]
+
+    rough = []
+    for k, (a, e) in enumerate(steps):
+        b = steps[k + 1][0] if k + 1 < len(steps) else np.inf
+        near = [x for t, x in told if a - 0.2 <= t <= b and abs(x - e) <= 0.8]
+        rough.append((a, float(np.median(near[-3:] if k + 1 == len(steps) else near)) if near else e))
+
+    def follow(marks: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        out, same = [rough[0]], [rough[0][1]]
+        for a, e in marks:
+            if abs(e - float(np.median(same))) > STEP:
+                out.append((a, e))
+                same = [e]
+            else:
+                same.append(e)
+                out[-1] = (out[-1][0], float(np.median(same)))
+        return out
+
+    def every() -> list[tuple[float, float]]:
+        """여우길에서는 두 배로 빨리 돈다. 숫자가 바뀔 때마다, 그리고 그 사이에서도 조금씩 앞당긴다."""
+        out = [rough[0]]
+        if ticks and ticks[0][0] - rough[0][0] < 1.2:
+            out[0] = (rough[0][0], max(rough[0][1], ticks[0][1]))
+        for (a0, e0), (a, e) in zip([out[0], *ticks], ticks):
+            if e0 - e > 0.3 and a - a0 < 1.5:
+                out.append(((a0 + a) / 2, (e0 + e) / 2))
+            if abs(e - out[-1][1]) > 0.12:
+                out.append((a, e))
+        return out
+
+    def wrong(way: list[tuple[float, float]]) -> float:
+        miss = 0.0
+        for x in looks:
+            left = at(x.t, way) - x.t
+            if x.number:
+                miss += left > x.number + 0.15 or left < x.number - 1.15
+            elif x.state is TileState.READY:
+                miss += left > 0.15
+        return miss + 0.4 * len(way)
+
+    ways = [rough, follow(told), follow(sorted([*told, *(s for s in rough[1:] if all(abs(s[0] - a) > 0.7 for a, _ in told))])), every()]
+    return [(round(a, 2), round(e, 2)) for a, e in min(ways, key=wrong)]
 
 
 def _by_charges(looks: list[Look]) -> list[Use]:
@@ -536,15 +722,39 @@ def _measure(uses: list[Use], looks: list[Look]) -> None:
 
 
 def _follow_charges(uses: list[Use], looks: list[Look]) -> None:
-    """횟수를 다 쓴 동안에만 칸에 남은 초가 있다. 그 초가 도중에 줄어든 순간을 찾는다."""
+    """횟수를 다 쓴 동안에만 칸에 남은 초가 있다. 그 초가 도중에 앞당겨지거나 늦춰진 순간을 찾는다."""
     times = [x.t for x in looks]
-    for i, u in enumerate(uses):
+    i = -1
+    while i + 1 < len(uses):
+        i += 1
+        u = uses[i]
         if u.left != 0:
             continue
-        b = min(u.gains[0] if u.gains else np.inf, uses[i + 1].t if i + 1 < len(uses) else np.inf, u.t + 40)
+        gain = u.gains[0] if u.gains else None
+        b = min(gain or np.inf, uses[i + 1].t if i + 1 < len(uses) else np.inf, u.t + 40)
         part = looks[bisect_left(times, u.t) : bisect_left(times, b)]
-        if full := _full(part):
-            u.moves = _moves(part, full, u.gains[0] if u.gains else None)
+        told = [x.number for x in part if x.number]
+        most = next((n for n in sorted(set(told), reverse=True) if told.count(n) >= 2), None)
+        if most is None or len(told) < 4:
+            continue
+        steps: list[tuple[float, float]] = []
+        for t, s, e in explain(part, lambda _t, c=float(most): [c]):
+            if s == "D" and steps and e > steps[-1][1] + AGAIN and t > steps[0][0] + 1:
+                # 하나가 차자마자 바로 또 써서 남은 횟수는 계속 0으로 보였다
+                uses.insert(i + 1, Use(round(t, 2), left=0, gains=u.gains))
+                gain = round(t, 2)
+                u.gains = (gain,)
+                part = looks[bisect_left(times, u.t) : bisect_left(times, t)]
+                break
+            if s == "D" and (not steps or abs(e - steps[-1][1]) > 0.25):
+                steps.append((t, e))
+        if not steps:
+            continue
+        fine = _finest(steps, _ticks(part), part)
+        if gain is not None and abs(fine[-1][1] - gain) > 0.25:
+            fine.append((round(max(part[-1].t, fine[-1][0] + 0.1), 2), gain))
+        fine[0] = (round(u.t, 2), fine[0][1])
+        u.moves = tuple(fine) if len(fine) > 1 else ()
 
 
 def settle_perks(reads: list[tuple[float, str | None]], least: int = 3, gone: int = 25) -> list[tuple[str, float, float | None]]:

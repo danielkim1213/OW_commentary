@@ -6,7 +6,7 @@ from owc_core.hud.healthbar import BarReading, Level
 from owc_core.hud.reader import FrameRead, SlotRead
 from owc_core.schema import CenterState, EventType, SegmentKind, Side, ViewKind, ViewSpan
 from owc_core.timeline import find_events, find_segments
-from owc_core.track import _clock, _despike, _ult, settle
+from owc_core.track import _clock, _despike, _meters, _ult, _until_open, settle
 
 
 def test_single_bad_readings_are_repaired():
@@ -205,10 +205,50 @@ def test_clock_digit_misread_for_ten_seconds():
     assert _clock([(t, v - 33 if 290 <= v < 300 else v) for t, v in true])[15] == 262.0
 
 
+def test_clock_that_jumps_up_for_a_moment():
+    """1:17을 잠깐씩 1:47로 읽은 것은 다시 보기가 아니다."""
+    true = [(float(i), 85.0 - i) for i in range(30)]
+    assert _clock([(t, v + 30 if t in (8, 9, 12) else v) for t, v in true]) == [v for _, v in true]
+    # 처음부터 십의 자리를 잘못 읽었으면 나중 값이 맞는 것이다. 맞는 값을 틀린 쪽으로 옮기지 않는다
+    start = [(float(i), 239.0 - i) for i in range(30)]
+    fixed = _clock([(t, v - 20 if t in (0, 3) else v) for t, v in start])
+    assert all(fixed[i] == start[i][1] for i in range(1, 30) if i != 3)
+
+
+def test_distance_follows_the_payload():
+    """테두리가 1로 읽힌 값과 잘못 읽은 값을 버리고, 경유지를 지나 0부터 다시 세는 것은 받아들인다."""
+    ts = [float(i) for i in range(14)]
+    seen = [[(60.0 + 2 * i, 0.0)] for i in range(8)] + [[(2.0 * i, 0.0)] for i in range(6)]
+    seen[2] = [(164.0, 0.0), (64.0, 0.5)]
+    seen[4], seen[5] = [], [(20.0, 0.0)]
+    assert _meters(ts, seen) == [60, 62, 64, 66, 68, 70, 72, 74, 0, 2, 4, 6, 8, 10]
+    # 숫자 하나를 비슷한 숫자로 읽은 것(32.65를 31.65로)은 앞뒤로 어림한다
+    half = [i / 2 for i in range(6)]
+    assert _meters(half, [[(v, 0.0)] for v in (31.0, 31.8, 31.65, 33.5, 34.3, 35.1)])[2] == pytest.approx(32.65, abs=0.05)
+    # 100미터가 넘는 진짜 거리는 그대로다
+    assert _meters(ts, [[(110.0 + i, 0.0), (10.0 + i, 0.5)] for i in range(14)])[7] == 117
+    assert _meters([0.0, 1.0], [[], []]) == [None, None]
+
+
+def test_payload_overtime_needs_more_than_one_frame():
+    def edit(i, r):
+        r.text, r.late = {"progress_right": f"{10 + i * 0.5:.2f}m"}, i >= 20 or i == 5
+    tr = settle(reads(40, edit=edit), 20.0)
+    assert [f.center.overtime for f in tr.frames] == [i >= 20 for i in range(40)]
+
+
+def test_wait_for_the_gates_counts_until_the_point_opens():
+    ts = [float(i) for i in range(12)]
+    gates = [5.0, 4.0, 3.0, 2.0, 1.0, None, None, 30.0, 29.0, 28.0, 27.0, 26.0]
+    assert _until_open(ts, gates)[:5] == [37.0, 36.0, 35.0, 34.0, 33.0]
+    alone = [5.0, 4.0, 3.0, 2.0, 1.0] + [None] * 7
+    assert _until_open(ts, alone) == alone
+
+
 def test_payload_score():
     def edit(i, r):
         r.score = (0, 1 if i < 20 else 2) if i % 2 == 0 and i not in (6, 26) else (None, 3) if i == 26 else (None, None)
-    tr = settle(reads(40, edit=edit), 20.0)
+    tr = settle(reads(40, clock=lambda t: 200 - t, edit=edit), 20.0)
     got = [(f.center.score_left, f.center.score_right) for f in tr.frames]
     assert set(got) == {(0, 1), (0, 2)} and got[26] == (0, 2)
     (e,) = [e for e in find_events(tr.frames, tr.swaps) if e.type is EventType.SCORE]

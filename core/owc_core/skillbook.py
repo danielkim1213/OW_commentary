@@ -7,12 +7,10 @@ from collections import defaultdict
 from dataclasses import dataclass
 from statistics import median
 
-from .extra import wait_begins
+from .extra import twins, wait_begins
 from .schema import AnalysisResult, PerkPick, SkillUse
 
 READY, ON, DOWN, UNKNOWN = "ready", "on", "down", "unknown"
-LATE = 1.0
-"""재 둔 대기시간보다 이만큼 넘게 늦게 돌아왔다고 적혔으면 칸이 멈춰 있던 것이다(초)."""
 UNLISTED = {"dva__7"}
 """스스로 고를 수 없는 것(비상탈출). 최근에 쓴 스킬에만 나온다."""
 
@@ -24,7 +22,7 @@ class SkillNow:
     phase: str
     """ready: 쓸 수 있음, on: 켜져 있음, down: 대기 중, unknown: 다시 쓸 수 있는 때를 모름."""
     wait: float = 0.0
-    """대기 중이면 남은 초."""
+    """대기 중이면 남은 초. 쓰는 중에도 대기시간이 도는 스킬은 켜져 있을 때도 있다."""
     total: float | None = None
     charges: int | None = None
     ago: float | None = None
@@ -34,7 +32,7 @@ class SkillNow:
 def _end(u: SkillUse, t: float, back: float) -> float:
     """이 순간 화면에 적힌 대로라면 끝나는 때. 나중에 맞혀서 줄어들 것은 아직 모르는 일이다."""
     i = bisect_right([a for a, _ in u.moves], t) - 1
-    return max(u.moves[max(i, 0)][1], back) if u.moves and i < len(u.moves) - 1 else back
+    return u.moves[max(i, 0)][1] if u.moves and i < len(u.moves) - 1 else back
 
 
 class SkillBook:
@@ -60,6 +58,13 @@ class SkillBook:
             if x.charges:
                 self._most[x.skill] = max(self._most.get(x.skill, 0), x.charges)
         self._usual = {k: median(v) for k, v in cd.items()}
+        # 충전을 함께 쓰는 스킬은 어느 쪽을 써도 둘 다 준다
+        own = dict(self._by)
+        for (g, slot, skill), us in own.items():
+            for other in twins(skill):
+                if other != skill:
+                    self._by[g, slot, other] = sorted([*own.get((g, slot, other), []), *us], key=lambda u: u.t)
+                    self._most[other] = max(self._most.get(other, 0), self._most.get(skill, 0))
 
     def __bool__(self) -> bool:
         return bool(self.uses)
@@ -85,19 +90,20 @@ class SkillBook:
         u, ago = past[i], t - past[i].t
         if u.left is not None:
             n = min(u.left + sum(g <= t for g in u.gains), most)
-            wait = next((_end(u, t, g) - t for g in u.gains if g > t), 0.0) if n == 0 else 0.0
+            wait = max(next((_end(u, t, g) - t for g in u.gains if g > t), 0.0), 0.0) if n == 0 else 0.0
             return SkillNow(skill, name, READY if n else DOWN, wait, None, n, ago)
         total = u.cooldown or self._usual.get(skill)
         if u.until is not None and t < u.until:
-            return SkillNow(skill, name, ON, total=total, ago=ago)
-        back, told = u.back, wait_begins(skill, u.t, u.until) + total if total else None
-        # 죽으면 칸이 멈춰 보여 돌아온 때가 실제보다 늦게 적힌다. 재 둔 대기시간이 훨씬 이르면 그것을 따른다
-        if told is not None and (back is None or told < back - LATE):
-            back = told
+            # 쓰는 중에도 대기시간이 도는 스킬(드론, 가시벽)은 남은 초도 있다
+            running = u.back is not None and wait_begins(skill, u.t, u.until) < t
+            return SkillNow(skill, name, ON, max(_end(u, t, u.back) - t, 0.0) if running else 0.0, total, ago=ago)
+        back = u.back
+        if back is None and total:
+            back = wait_begins(skill, u.t, u.until) + total
         if back is None:
             return SkillNow(skill, name, UNKNOWN, ago=ago)
         if t < back:
-            return SkillNow(skill, name, DOWN, _end(u, t, back) - t, total, ago=ago)
+            return SkillNow(skill, name, DOWN, max(_end(u, t, back) - t, 0.0), total, ago=ago)
         return SkillNow(skill, name, READY, total=total, ago=ago)
 
     def recent(self, t: float, within: float = 10.0, most: int = 6) -> list[SkillUse]:

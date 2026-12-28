@@ -9,6 +9,10 @@
     "doctrine": "주입된 영겁의 홀"
   },
   "antiheal": ["ana", "junker-queen"],
+  "aimed_note": "조준만 하고 취소할 수 있는 스킬. 칸이 켜졌다가 대기 없이 돌아오면 쓰지 않은 것이다. 다른 스킬이 그러면 대기가 바로 사라진 것이다.",
+  "aimed": ["reaper__1", "hanzo__1", "hanzo__2", "hanzo__p2", "symmetra__2", "symmetra__3", "widowmaker__2", "bastion__2", "emre__1"],
+  "shared_note": "충전을 함께 쓰는 스킬들. 하나를 쓰면 다른 것도 준다.",
+  "shared": [["zarya__1", "zarya__2"]],
   "waits_note": "재사용 대기시간이 언제부터 도는가. end는 끝나거나 취소해야 도는 스킬, 숫자는 쓰는 중에도 도는 스킬이며 누르고 몇 초 뒤부터 도는지. 2026-12-27에 열 명의 화면에서 재었다(돌아온 때에서 대기시간을 뺀 값). 여기 없는 것은 켜진 시간이 짧거나 아직 못 잰 것이고 끝날 때부터 도는 것으로 본다.",
   "waits": {
     "dva__2": "end", "dva__3": "end", "genji__1": "end", "emre__x": "end", "doctrine__3": "end", "brigitte__3": "end",

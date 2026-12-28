@@ -4,6 +4,7 @@
 - 쓸 수 있는 동안에는 언제든 쓸 수 있다. 교전 중이면 더 자주 쓴다.
 - 쓰면 재사용 대기시간이 지나야 돌아온다.
 - 그 스킬 소리가 들리면 썼을 확률이 크게 오른다. 안 들려도 조금만 내린다. 멀거나 묻혀서 못 듣는 일이 많기 때문이다.
+- 킬로그에 그 스킬로 처치했다고 뜨면 방금 쓴 것이다.
 - 죽었다 돌아오거나 영웅을 바꾸면 모두 돌아와 있다.
 소리를 얼마나 믿을지는 스킬마다 다르고, 정답이 있는 영상에서 배운다.
 """
@@ -31,6 +32,8 @@ MINE = 0.6
 """내가 같은 스킬을 쓴 때와 이만큼 가까운 소리는 내 소리로 본다."""
 LOW = -5.0
 """이보다 약하게 들린 것은 모두 같게 본다."""
+PROOF, LAG = 400.0, 2.5
+"""킬로그에 찍힌 스킬이 '조금 전에 썼다'를 몇 배 그럴듯하게 만드는가, 쓰고 나서 처치까지 걸리는 시간(초)."""
 CLEAR = 0.5
 """들은 소리 때문에 방금 썼다고 볼 확률이 이보다 크면 '들었다'고 말한다."""
 
@@ -65,7 +68,7 @@ class SkillGuess:
     """지금 쓸 수 있을 확률."""
     cooldown: float
     heard: float | None = None
-    """이번에 쓴 소리를 들었다고 보는 때. 뚜렷하게 들은 적이 없거나 이미 돌아왔을 때면 None."""
+    """이번에 쓴 것을 알았다고(소리를 들었거나 킬로그에 떴다고) 보는 때. 뚜렷하게 들은 적이 없거나 이미 돌아왔을 때면 None."""
 
 
 def logit(p: float) -> float:
@@ -112,6 +115,8 @@ class Course:
     """이 적이 이 영웅이고 살아 있는 칸."""
     z: np.ndarray
     """칸마다 들린 세기. 안 들렸으면 LOW보다 작다."""
+    proof: np.ndarray | None = None
+    """이 스킬로 처치했다고 킬로그에 뜬 칸."""
 
 
 @dataclass(frozen=True)
@@ -155,7 +160,12 @@ def course(k: Known, g: Grid, enemy: int, hero: str, skill: str, habit: SkillHab
         i = int(np.searchsorted(g.t, t + 1e-6)) - 1
         if i >= 0 and t - g.t[i] < 2 * STEP:
             z[i] = max(z[i], v)
-    return Course(enemy, skill, habit, here, z)
+    proof = np.zeros(len(g.t), bool)
+    for x in k.kills:
+        i = int(np.searchsorted(g.t, x.t + 1e-6)) - 1
+        if x.killer == enemy and x.skill == skill and i >= 0 and x.t - g.t[i] < 2 * STEP:
+            proof[i] = True
+    return Course(enemy, skill, habit, here, z, proof)
 
 
 def follow(g: Grid, courses: Sequence[Course]) -> tuple[np.ndarray, np.ndarray]:
@@ -170,6 +180,8 @@ def follow(g: Grid, courses: Sequence[Course]) -> tuple[np.ndarray, np.ndarray]:
     rate = np.where(g.fight[:, None], [c.habit.fight for c in courses], [c.habit.calm for c in courses]) * STEP
     rate = np.where(here, np.minimum(rate, 0.5), 0.0)
     lift = np.exp(np.stack([c.habit.evidence(c.z) for c in courses], 1))
+    proof = np.stack([c.proof if c.proof is not None else np.zeros(n, bool) for c in courses], 1)
+    late = np.minimum(round(LAG / STEP), cool - 1)
     used = np.zeros((n + span, k))
     """그 칸에서 썼고 아직 안 돌아왔을 확률. 처음보다 앞선 일도 담을 수 있게 span만큼 밀어 둔다."""
     ready, when, was = np.ones(k), np.full(k, -1), np.zeros(k, bool)
@@ -192,10 +204,16 @@ def follow(g: Grid, courses: Sequence[Course]) -> tuple[np.ndarray, np.ndarray]:
         spend = ready * rate[i]
         used[at] = spend * lift[i]
         ready = ready - spend + come
+        for j in np.flatnonzero(proof[i]):
+            used[at - late[j] : at + 1, j] *= PROOF
         total = ready + used[at - span : at + 1].sum(0)
         ready = ready / total
         used[at - span : at + 1] /= total
         when = np.where(used[at] >= CLEAR, i, np.where(i - when >= cool, -1, when))
+        for j in np.flatnonzero(proof[i]):
+            part = used[at - late[j] : at + 1, j]
+            if when[j] < 0 and part.sum() >= CLEAR:
+                when[j] = max(i - late[j] + int(part.argmax()), 0)
         out[i], best[i] = ready, when
     return out, best
 
@@ -268,6 +286,7 @@ class Lesson:
     used: np.ndarray
     """정답: 쓴 칸. 소리가 난 칸이 가까이 있으면 그 칸이다."""
     z: np.ndarray
+    proof: np.ndarray | None = None
 
 
 def returns(u: SkillUse, usual: float) -> float:
@@ -306,7 +325,7 @@ def lessons(k: Known, g: Grid, truth: Sequence[SkillUse], heard: Sequence[Heard]
                 w = np.flatnonzero(np.abs(g.t + STEP / 2 - u.t) < near)
                 if len(w):
                     used[w[int(np.argmax(c.z[w]))] if np.isfinite(c.z[w]).any() else w[int(np.argmin(np.abs(g.t[w] + STEP / 2 - u.t)))]] = True
-            out.append(Lesson(s, c.here, g.fight, ready, used, c.z))
+            out.append(Lesson(s, c.here, g.fight, ready, used, c.z, c.proof))
     return out
 
 

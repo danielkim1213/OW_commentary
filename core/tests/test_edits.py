@@ -6,11 +6,11 @@ import cv2
 import numpy as np
 import pytest
 
-from owc_core.fixtures import scenario as sc
+from owc_core.fixtures import scenario as sc, synth
 from owc_core.fixtures.demo import demo_matcher
 from owc_core.fixtures.synth import FONTS, hud_layer, render, stretched
 from owc_core.hud import layout
-from owc_core.hud.control import ControlRead, parse_percent, parse_timer, read_control
+from owc_core.hud.control import NARROW, ControlRead, parse_percent, parse_timer, read_control
 from owc_core.hud.digits import read_digit
 from owc_core.hud.healthbar import BarReading, underline
 from owc_core.hud.ocr import OcrUnavailable, shared_ocr
@@ -115,6 +115,25 @@ def test_scoreboard(ocr, c, size):
         assert got.opens_in in (None, c.opens_in)
 
 
+@pytest.mark.parametrize("c", BOARDS[:4])
+def test_narrow_scoreboard_of_control(ocr, c, monkeypatch):
+    """쟁탈의 점수판은 폭이 좁다. 플래시포인트의 자리만 보면 점수를 못 읽는다."""
+    for k, box in zip(("SCORE_L", "PCT_L", "PCT_R", "SCORE_R"), NARROW):
+        monkeypatch.setattr(synth, k, box)
+    place = stretched(1920, 1080)
+    fit = layout.HudFit(frame_w=1920, frame_h=1080, rect=(0, 0, 1920, 1080), left=place.left, right=place.right, manual=True)
+    m = sc.moment(9.0)
+    got = read_control(render(9.0, place, lambda _: replace(m, state=m.state.model_copy(update={"center": c}))), fit, ocr)
+    assert got.narrow and got.score == (c.score_left, c.score_right) and got.owner is c.owner and not got.overtime
+
+
+def test_overtime_height_depends_on_the_mode():
+    def late(y, narrow, opens=None):
+        return ControlRead((0, 99), (0, 1), None, y, opens, narrow).overtime
+
+    assert late(103, False) and not late(100, True) and late(115, True) and not late(100, True, 25.0)
+
+
 def test_no_scoreboard_on_a_payload_map(ocr, fitted):
     assert read_control(render(10.0), fitted[0], ocr) is None
 
@@ -142,6 +161,8 @@ def test_text_forms():
     assert parse_percent("19% 19% 19%") == 19 and parse_percent("190/0 19% 19%") == 19 and parse_percent("57") is None
     assert parse_percent("580/心 58% 58%") == 58 and parse_percent("") is None and parse_percent("10% 20% 30%") is None
     assert parse_timer("0:16 0:16 0:16") == 16 and parse_timer("6.6 6.6 6.6") == 6.6 and parse_timer("시간") is None
+    # 앞자리가 칸 밖으로 잘린 '4.2'다. 이어 붙인 옆 칸의 숫자와 합쳐 2.2로 읽으면 안 된다
+    assert all(parse_timer(x) is None for x in (".2 .2 .2", "7 .7 .7", ".7.7 .7", "8.8 .8", ".2.2.2")) and parse_timer("! 7•5 ! 7•5 1 7•5") == 7.5
     assert parse_health("455 525") == (455, 525) and parse_health("+ 250 | 250") == (250, 250)
     assert parse_health("950 250") is None and parse_health("LANTERN") is None
     # 자음 하나만 잘못 읽은 이름은 비슷하고, 다른 이름은 비슷하지 않다
@@ -217,6 +238,20 @@ def test_rewind_is_a_jump():
     assert not any(f.jump for f in tr.frames)
     scores = [(e.t, e.data) for e in find_events(tr.frames, tr.swaps) if e.type is EventType.SCORE]
     assert scores == [(12.0, {"left": 0, "right": 1})]
+
+
+def test_score_changes_as_soon_as_the_next_point_locks():
+    """한쪽 점령률을 못 읽어도 타이머가 나왔으면 다음 거점이다. 편집으로 두 점이 한꺼번에 오르기도 한다."""
+    def run(after):
+        def edit(i, r):
+            r.control = board(r.t, 20, 60 + i, (2, 1), Side.RIGHT) if i < 20 else ControlRead((0, None), after, None, 91, 12 - (r.t - 10))
+        return [(f.center.score_left, f.center.score_right) for f in settle(reads(40, edit), 20.0).frames]
+    assert run((2, 2)) == [(2, 1)] * 20 + [(2, 2)] * 20
+    assert run((3, 2)) == [(2, 1)] * 20 + [(3, 2)] * 20
+
+    def last(i, r):  # 100%가 되어 경기가 끝나면 마지막 점수는 1초쯤만 보인다
+        r.control = board(r.t, 62 + i, 56, (2, 2), Side.LEFT) if i < 37 else board(r.t, 100, 56, (3, 2))
+    assert [(f.center.score_left, f.center.score_right) for f in settle(reads(40, last), 20.0).frames] == [(2, 2)] * 37 + [(3, 2)] * 3
 
 
 def test_score_survives_missing_and_wrong_digits():

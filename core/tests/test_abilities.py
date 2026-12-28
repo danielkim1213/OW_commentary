@@ -9,7 +9,7 @@ from owc_core.hud import abilities as hud
 from owc_core.hud.abilities import TileState
 from owc_core.hud.status import sort_out
 from owc_core.pov import (
-    SkillLog, _icon_for, cut_by_ult, drop_cancelled, drop_doubles, drop_odd, find_layout, fix_shifted, hero_spans, infused_shots, mark_ends, seen_skills, split_shared,
+    SkillLog, _icon_for, cut_by_ult, drop_cancelled, drop_doubles, find_layout, fix_shifted, hero_spans, infused_shots, mark_ends, seen_skills, split_shared,
 )
 from owc_core.schema import (
     SLOTS, AnalysisResult, Event, EventType, FrameState, KitSkill, PerkPick, Roster, SkillUse, SlotState, StatusKind, StatusSpan, VideoInfo, ViewKind, ViewSpan,
@@ -240,8 +240,8 @@ def test_book_answers_what_is_ready_now():
     now = lambda t, slot, hero: b.at(t, slot, hero)[0]  # noqa: E731
     assert [now(t, 1, "mauga").phase for t in (9, 11, 15, 19)] == [READY, USING, WAIT, READY]
     assert now(15, 1, "mauga").wait == pytest.approx(3)
-    late = SkillBook(r.model_copy(update={"skills": [r.skills[0].model_copy(update={"back": 30})]}))
-    assert late.at(15, 1, "mauga")[0].wait == pytest.approx(3)  # 죽어서 칸이 멈춰 있던 동안은 빼고 센다
+    lost = SkillBook(r.model_copy(update={"skills": [r.skills[0].model_copy(update={"back": None})]}))
+    assert lost.at(15, 1, "mauga")[0].wait == pytest.approx(3)  # 돌아온 때를 못 봤으면 끝난 때부터 센다
     assert now(45, 1, "mauga").ago is None  # 다음 경기로 넘어가지 않는다
     assert [now(t, 2, "tracer").charges for t in (1, 5.5, 7, 9, 12)] == [3, 2, 0, 1, 2]
     assert now(7, 2, "tracer").phase == WAIT and now(7, 2, "tracer").wait == pytest.approx(1)
@@ -421,12 +421,6 @@ def test_aiming_without_casting_is_not_a_use():
     assert drop_cancelled([*real, log(15.0, until=16.0, back=16.0), *shield]) == [*real, *shield]
 
 
-def test_one_absurd_cooldown_is_dropped():
-    logs = [log(20.0 * k, back=20.0 * k + 10, cooldown=10.0) for k in range(5)] + [log(200.0, back=242.0, cooldown=42.0)]
-    drop_odd(logs)
-    assert logs[-1].use.cooldown is None and logs[-1].use.back == 210.0 and logs[0].use.cooldown == 10.0
-
-
 def test_same_hero_after_a_short_gap_is_one_stay():
     found = [(float(t), 63, 0, "winston__1") for t in range(40)] + [(20.4, x, 0, "mauga__1") for x in range(3)]
     found += [(float(t), 63, 0, "mauga__1") for t in range(60, 80)] + [(float(t), 63, 0, "mauga__1") for t in range(120, 140)]
@@ -436,18 +430,6 @@ def test_same_hero_after_a_short_gap_is_one_stay():
 def test_tile_that_only_blinked_is_not_a_use():
     blink = [Look(3 + k / 6, None, None, None) for k in range(4)]
     assert find_uses(play((UP, 3)) + blink + [Look(3.7 + k / 6, UP, None, 0) for k in range(3)] + [Look(4.2 + k / 6, None, None, 0) for k in range(30)]) == []
-
-
-def test_skill_that_ran_fast_from_start_to_end():
-    """여우길 위에서 처음부터 끝까지 돌면 절반으로 잰다. 원래 시간과 실제로 돌아온 때를 둘 다 안다."""
-    logs = [log(20.0 * k, back=20.0 * k + 10, cooldown=10.0) for k in range(8)] + [log(200.0, back=205.0, cooldown=5.0)]
-    drop_odd(logs)
-    u = logs[-1].use
-    assert (u.cooldown, u.back, u.moves) == (10.0, 205.0, ((200.0, 210.0), (200.5, 205.0)))
-    # 특전으로 늘 짧아진 것은 여러 번 나온다
-    logs = [log(20.0 * k, back=20.0 * k + 10, cooldown=10.0) for k in range(8)] + [log(200.0 + 20 * k, back=207.0 + 20 * k, cooldown=7.0) for k in range(4)]
-    drop_odd(logs)
-    assert [x.use.cooldown for x in logs[-4:]] == [7.0] * 4
 
 
 def test_use_seen_in_two_tiles_is_one():
@@ -576,11 +558,30 @@ def test_fully_lit_tile_is_read():
     assert hud.read_cell(bar, 60).state is TileState.ACTIVE
 
 
-def test_short_wait_during_the_ultimate_is_not_a_fast_one():
-    """여우길에서는 5부터 두 배로 세고, 윈스턴의 궁극기 중에는 2부터 제 속도로 센다."""
-    def logs(shown):
-        out = [SkillLog("winston", "winston__1", 0, Use(20.0 * k, back=20.0 * k + 5, cooldown=5.0)) for k in range(8)]
-        return [*out, SkillLog("winston", "winston__1", 0, Use(300.0, back=302.0, cooldown=2.0, shown=shown))]
-    a, b = logs(2), logs(4)
-    drop_odd(a), drop_odd(b)
-    assert (a[-1].use.cooldown, a[-1].use.moves) == (2.0, ()) and b[-1].use.cooldown == 5.0 and b[-1].use.moves
+def test_barriers_share_their_charges():
+    """자리야의 두 방벽은 충전을 함께 쓴다. 하나를 쓰면 다른 하나의 남은 횟수도 준다."""
+    r = AnalysisResult(video=info(), rosters=[Roster(start=0, end=40)], skills=[
+        SkillUse(t=5.0, slot=0, hero="zarya", skill="zarya__1", left=1, gains=[]), SkillUse(t=7.0, slot=0, hero="zarya", skill="zarya__2", left=0, gains=[15.0]),
+    ])
+    book = SkillBook(r)
+    for t, left in ((4, 2), (6, 1), (8, 0), (16, 1)):
+        assert [s.charges for s in book.at(t, 0, "zarya")] == [left, left]
+
+
+def test_cooldown_never_starts_longer_than_itself():
+    from owc_core.pov import late_start
+
+    known = [10.0] * 6 + [10.6] * 3 + [7.5] * 4
+    lit = Use(0.0, until=1.0, back=11.6, cooldown=10.6, counted=1.7)
+    late_start(lit, "reaper__1", known)
+    assert lit.until == pytest.approx(1.6)
+    quick = Use(0.0, back=6.4, cooldown=6.0)
+    late_start(quick, "reaper__x", [6.0] * 5)
+    assert quick.t == 0.0 and quick.until == pytest.approx(0.4)
+    fine = Use(0.0, until=1.0, back=8.5, cooldown=7.5)
+    late_start(fine, "reaper__1", known)
+    assert fine.until == 1.0
+    # 숫자가 먼저 보였으면 짧은 대기시간으로 착각한 것이 아니다
+    long = Use(0.0, until=1.0, back=15.9, cooldown=14.9, counted=1.2)
+    late_start(long, "shion__2", [13.7] * 6 + [14.9] * 2)
+    assert long.until == 1.0

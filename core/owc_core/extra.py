@@ -16,3 +16,8 @@ def wait_begins(skill: str | None, t: float, until: float | None) -> float:
     """t에 쓰고 until까지 켜져 있던 스킬의 재사용 대기시간이 돌기 시작한 때. 부스터처럼 끝나야 도는 것도 있고 가시벽처럼 쓰는 중에도 도는 것도 있다."""
     w = extra()["waits"].get(skill)
     return until or t if w in (None, "end") else t + w
+
+
+def twins(skill: str | None) -> tuple[str, ...]:
+    """이 스킬과 충전을 함께 쓰는 스킬들(자신을 포함한다)."""
+    return next((tuple(g) for g in extra()["shared"] if skill in g), (skill,) if skill else ())
