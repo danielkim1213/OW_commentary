@@ -13,13 +13,14 @@ from PySide6.QtWidgets import QFileDialog
 from owc_client import jobs
 from owc_client.library import Library
 from owc_client.llm import LlmManager, LlmState
-from owc_client.models import Writer
+from owc_client.models import Models, Writer
 from owc_client.settings import Settings
 from owc_client.ui import home, look, model_page, window
 from owc_client.ui.window import HOME, MODELS, WATCH, Window
 from owc_core.analyze import Cancelled
 from owc_core.fixtures.demo import demo_package
 from owc_core.fixtures.synth import stretched, write_video
+from owc_core.match import Match
 from owc_core.paths import registry_dir
 from owc_core.schema import CommentaryKind, CommentarySource
 from owc_core.video import fingerprint, probe
@@ -316,14 +317,78 @@ def test_forget_leaves_the_video(qtbot, win, video, tmp_path, answers):
     assert mine.is_file() and not w.library.file(r.video.fingerprint).exists()
 
 
-def test_folders_and_many_files(qtbot, win, tmp_path, video, monkeypatch):
+def test_folder_without_videos_and_with_one(qtbot, win, tmp_path, video, monkeypatch):
     slow(monkeypatch)
     w = win()
     w.take([tmp_path])
-    assert "모델 패키지만" in w.note.text()
-    w.take([video, tmp_path / "b.mp4"])
-    assert "하나씩" in w.note.text()
+    assert "영상이 없습니다" in w.note.text()
+    shutil.copy(video, tmp_path / "one.mp4")
+    w.take([tmp_path])
     qtbot.waitUntil(lambda: w.home.analysis is not None, timeout=5000)
+
+
+@pytest.fixture()
+def views(tmp_path, video):
+    """내용이 조금씩 다른 영상 셋이 든 폴더."""
+    folder = tmp_path / "경기"
+    folder.mkdir()
+    for n in "abc":
+        (folder / f"{n}.mp4").write_bytes(video.read_bytes() + n.encode() * 64)
+    (folder / "memo.txt").write_text("x", encoding="utf-8")
+    return folder
+
+
+def joined(monkeypatch, left_out: str | None = None):
+    """영상마다 결과를 하나씩 주는 가짜 합치기. 받은 것은 calls에 남는다."""
+    calls = []
+
+    def fake(paths, readers, skill_number, *, progress, cancel, workers=None, cache=None):
+        calls.append([p.name for p in paths])
+        progress(0.3, "소리로 시점들의 시간을 맞추는 중")
+        kept = [p for p in paths if p.name != left_out]
+        results = {}
+        for p in kept:
+            r = rich_result(p)
+            r.video, r.povs = probe(p), len(kept)
+            results[str(p)] = r
+        return Match(results, {str(p): p.stem for p in kept}, {str(p): "다른 경기의 영상입니다" for p in paths if p not in kept})
+
+    monkeypatch.setattr(jobs, "analyze_match", fake)
+    demo_package(registry_dir(), "2026.12.24-1")
+    monkeypatch.setattr(Models, "part", lambda self, role: Path("n.onnx"))
+    return calls
+
+
+def test_a_folder_of_views_becomes_one_match(qtbot, win, views, monkeypatch):
+    calls = joined(monkeypatch)
+    w = win()
+    w.take([views])
+    qtbot.waitUntil(lambda: w.tabs.currentIndex() == WATCH, timeout=20000)
+    assert calls == [["a.mp4", "b.mp4", "c.mp4"]] and w.watch.result.video.name == "a.mp4" and w.watch.result.povs == 3
+    assert [e.name for e in w.library.recent()] == ["a.mp4", "b.mp4", "c.mp4"] and all(w.library.analyzed(e) for e in w.library.recent())
+    w.tabs.setCurrentIndex(HOME)
+    w.take([views])  # 다시 놓으면 합치지 않고 바로 연다
+    qtbot.waitUntil(lambda: w.tabs.currentIndex() == WATCH, timeout=20000)
+    assert len(calls) == 1
+
+
+def test_a_video_of_another_match_is_named(qtbot, win, views, monkeypatch):
+    calls = joined(monkeypatch, left_out="b.mp4")
+    w = win()
+    w.take(sorted(views.glob("*.mp4")))
+    qtbot.waitUntil(lambda: w.tabs.currentIndex() == WATCH, timeout=20000)
+    assert len(w.library.recent()) == 2 and any("b.mp4" in n and "다른 경기" in n for n in w.watch.result.notes)
+    w.tabs.setCurrentIndex(HOME)
+    w.take([views])
+    qtbot.waitUntil(lambda: w.tabs.currentIndex() == WATCH, timeout=20000)
+    assert len(calls) == 1
+
+
+def test_views_need_the_model(qtbot, win, views):
+    w = win()
+    w.take([views])
+    qtbot.waitUntil(lambda: w.home.stack.currentIndex() == 2, timeout=20000)
+    assert "모델 화면" in w.home.why.text() and "영상 3개" in w.home.bad_name.text()
 
 
 def test_model_page_module_is_quiet_without_models(qtbot, win):

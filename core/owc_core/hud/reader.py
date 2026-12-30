@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -18,7 +19,8 @@ from .skills import Tile
 from .status import NOTHING, Mark, read_mark
 from .numbers import HealthNumbers, health_crop
 from .portrait import HeroMatcher, describe
-from .text import parse_health, parse_progress
+from .text import parse_clock, parse_health, parse_objective, parse_progress
+from .tint import whiten
 from .ult import ACTIVE, UltReader
 from .zoom import ZoomFinder
 
@@ -35,6 +37,8 @@ NAME_LOOKS = (
 )
 """(자르는 배율, 키우는 배율, 다듬는 방법). 이름은 글자가 작아 서로 다르게 다듬은 그림으로 읽어 다수결로 정한다."""
 RETRY_LOOKS = (dict(gamma=1.6), dict(luma=True, gamma=0.7))
+PUSHED = (830, 36, 262, 32)
+"""밀기 점수판에서 두 팀의 거리와 그 사이의 남은 시간이 적히는 자리."""
 HEALTH_LOOK = dict(gamma=1.6, tilt=0.04)
 """화면 아래 왼쪽 체력 숫자는 오른쪽 위로 살짝 기울어져 있어서 바로 세워야 잘 읽힌다."""
 
@@ -162,7 +166,7 @@ class HudReader:
     def read_center(self, frame: np.ndarray, fit: HudFit) -> tuple[ControlRead | None, dict[str, str], tuple[int | None, int | None], bool | None]:
         """가운데 점수판. (거점을 차지하는 경기의 점수판, 화물을 미는 경기의 글자, 그 점수, 추가 시간인지)."""
         control = read_control(frame, fit, self.ocr, self._blue)
-        if control is not None:
+        if control is not None and not self._other_board(frame, fit, control):
             return control, {}, (None, None), None
         found = {k: self._text(frame, fit, "center", k, framed=k != "objective") for k in ("objective", "clock_left", "clock_right", "progress_left", "progress_right")}
         for k in ("progress_left", "progress_right"):
@@ -172,6 +176,9 @@ class HudReader:
                     break
                 again = self._text(frame, fit, "center", k, framed=True, **look)
                 found[k] = again if again and parse_progress(again) else found[k]
+        for k, right in (("clock_left", parse_clock), ("clock_right", parse_clock), ("progress_left", parse_progress), ("progress_right", parse_progress)):
+            if found[k] is not None and right(found[k]) is None and (again := self._turned_text(frame, fit, k)) and right(again) is not None:
+                found[k] = again
         score = tuple(self._score(frame, fit, k) for k in ("score_left", "score_right"))
         return None, {k: s for k, s in found.items() if s is not None}, score, burning(frame, fit)
 
@@ -201,6 +208,21 @@ class HudReader:
             return None
         img = fit.crop(frame, g, b, 3)
         return self.ocr.text(prepare(unframe(img) if framed else img, **look))
+
+    def _turned_text(self, frame: np.ndarray, fit: HudFit, box: str) -> str | None:
+        """흰 글자가 아닌 칸의 글자."""
+        img = whiten(unframe(fit.crop(frame, fit.center, load_profile(fit.profile).center[box], 3)))
+        return None if img is None else self.ocr.text(prepare(img))
+
+    def _other_board(self, frame: np.ndarray, fit: HudFit, control: ControlRead) -> bool:
+        """거점을 차지하는 경기의 점수판처럼 보였지만 사실은 화물이나 밀기의 점수판인가."""
+        if all(self._score(frame, fit, k) is not None for k in ("score_left", "score_right")):
+            return parse_objective(self._text(frame, fit, "center", "objective") or "") is not None
+        if control.pct != (None, None) or not fit.holds(fit.center, PUSHED):
+            return False
+        img = fit.crop(frame, fit.center, PUSHED, 3)
+        text = " ".join(self.ocr.text(prepare(x)) for x in (img, whiten(img, force=True)) if x is not None)
+        return len(re.findall(r"\d[.,]\s?\d\d\s?m", text)) >= 1
 
     def _score(self, frame: np.ndarray, fit: HudFit, box: str) -> int | None:
         x, y, w, h = load_profile(fit.profile).center[box]

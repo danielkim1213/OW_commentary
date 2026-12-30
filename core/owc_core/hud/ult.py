@@ -13,6 +13,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .tint import whiten
+
 SIZE = (96, 76)
 BLANK = 10
 STATES = ("number", "ready", "unreadable", "active")
@@ -69,11 +71,26 @@ class UltReader:
         return UltReader, (self._path, 1)
 
     def read(self, crops: list[np.ndarray]) -> list[tuple[int | None, float]]:
-        return decode(*self._run(crops))
+        out = decode(*self._run(crops))
+        for i, (_, v, c) in self._turned(crops, [i for i, (v, _) in enumerate(out) if v is None]):
+            out[i] = v, c
+        return out
 
     def guess(self, crops: list[np.ndarray]) -> list[tuple[str, int | None, float]]:
         """확신이 낮은 것까지 (상태, 숫자, 확신)으로 돌려준다. 검수할 그림의 정답을 짐작할 때 쓴다."""
-        return [x for a in range(0, len(crops), 256) for x in guess(*self._run(crops[a : a + 256]))]
+        out = [x for a in range(0, len(crops), 256) for x in guess(*self._run(crops[a : a + 256]))]
+        for i, got in self._turned(crops, [i for i, (s, _, c) in enumerate(out) if s == "unreadable" or c < MIN_CONF]):
+            out[i] = got
+        return out
+
+    def _turned(self, crops: list[np.ndarray], left: list[int]) -> list[tuple[int, tuple[str, int, float]]]:
+        """못 읽은 것 가운데 글자가 희지 않은 칸은 색을 바꿔 한 번 더 읽는다. 숫자만 믿는다. 준비 완료와 쓰는 중은 색이 달라도 처음에 읽힌다."""
+        got = [(i, w) for i in left if (w := whiten(crops[i], np.median(crops[i][8:68, 2:12].reshape(-1, 3), axis=0))) is not None]
+        out = []
+        for a in range(0, len(got), 256):
+            part = got[a : a + 256]
+            out += [(i, g) for (i, _), g in zip(part, guess(*self._run([w for _, w in part]))) if g[0] == "number" and g[2] >= MIN_CONF]
+        return out
 
     def _run(self, crops: list[np.ndarray]) -> list[np.ndarray]:
         return self._s.run(["tens", "ones", "state"], {"image": encode(crops)})

@@ -86,6 +86,10 @@ class Models:
             s.save()
         return p
 
+    def part(self, role: str) -> Path | None:
+        """패키지에 든 파일 하나. 지금 고른 모델에 없으면 들어 있는 것 가운데 가장 최근 것을 쓴다."""
+        return next((f for p in [self.current, *self.good] if p and (f := p.path(role))), None)
+
     def reject(self, version: str, why: str) -> None:
         """파일 확인에서 걸린 버전은 다시 고를 수 없게 한다."""
         self._failed[version] = why

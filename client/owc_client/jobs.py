@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import threading
 import time
 from collections.abc import Callable
@@ -15,7 +16,9 @@ from owc_core.commentary.engine import Scenes, generate
 from owc_core.commentary.server import LlmError
 from owc_core.covers import find_covers
 from owc_core.heroes import HeroTable
+from owc_core.match import Match, NotOneMatch, analyze_match
 from owc_core.package import MANIFEST, Package, PackageError, import_package
+from owc_core.paths import sub
 from owc_core.schema import AnalysisResult, CommentaryItem, SchemaError, VideoInfo
 from owc_core.video import VideoError, probe
 
@@ -50,6 +53,8 @@ def explain(e: Exception) -> str:
             "영상에서 화면 위쪽의 10명 상태 표시를 찾지 못했습니다.\n"
             "게임 안 관전이나 리플레이 화면을 녹화한 영상인지, 위쪽이 잘리거나 가려지지 않았는지 확인해 주세요."
         )
+    if isinstance(e, NotOneMatch):
+        return f"{text}.\n한 경기를 선수마다 1인칭으로 녹화한 영상들을 한 폴더에 넣어 주세요."
     if isinstance(e, VideoError):
         if "해상도" in text:
             return f"{text}.\n더 높은 해상도로 녹화한 영상을 써 주세요."
@@ -158,6 +163,47 @@ def analyze_video(path: Path, pkg: Package | None, workers: int | None = None) -
         if not any(f.hud for f in r.frames):
             raise HudNotFound()
         return r
+
+    return run
+
+
+def open_views(paths: list[Path], library: Library) -> Job:
+    """여러 시점의 영상들을 확인한다. 이미 합친 결과가 모두 있으면 그것을 함께 준다."""
+
+    def run(progress: Progress, cancel: threading.Event) -> list[Opened]:
+        out = []
+        for i, p in enumerate(paths):
+            if cancel.is_set():
+                raise Cancelled()
+            progress(i / len(paths), "영상을 확인하는 중")
+            info = probe(p)
+            try:
+                r = library.load(info.fingerprint)
+            except SchemaError:
+                r = None
+            if r:
+                r.video.path, r.video.name = info.path, info.name
+            out.append(Opened(info, r if r and r.povs else None))
+        return out
+
+    return run
+
+
+def analyze_views(paths: list[Path], pkg: Package | None, skill_number: Path | None, workers: int | None = None) -> Job:
+    """여러 시점을 한 경기로 합친다. 도중에 그만두면 읽은 데까지 남겨 두었다가 다음에 이어서 한다."""
+
+    def run(progress: Progress, cancel: threading.Event) -> Match:
+        progress(0.0, "모델을 여는 중")
+        if pkg is None or skill_number is None:
+            raise UserError("여러 시점을 합치려면 스킬 칸 숫자를 읽는 모델이 필요합니다. 모델 화면에서 최근 모델 패키지를 가져와 주세요.")
+        try:
+            readers = pkg.readers()
+        except Exception as e:  # noqa: BLE001 - 깨진 인식 모델은 여러 종류의 오류를 낸다
+            raise UserError(f"모델 패키지({pkg.version})를 열지 못했습니다. 모델 화면에서 '파일 확인'을 눌러 보고, 깨졌으면 다른 버전을 골라 주세요.") from e
+        keep = sub("cache", "match") / pkg.version
+        got = analyze_match(paths, readers, skill_number, progress=progress, cancel=cancel, workers=workers, cache=keep)
+        shutil.rmtree(keep, ignore_errors=True)
+        return got
 
     return run
 

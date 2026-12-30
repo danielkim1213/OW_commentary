@@ -111,8 +111,6 @@ def skill_name(key: str, names: dict[str, str]) -> str | None:
 
 def merge(title: str, logs: dict[str, tuple[str, PovLog]], analysis: AnalysisResult, names: dict[str, str]) -> MatchTruth:
     """logs는 선수 이름마다의 (영상 이름, 기록). names는 스킬과 특전의 한국어 이름표다. 모든 영상의 시각이 같아야 한다."""
-    if len(logs) > SLOTS:
-        raise ValueError(f"시점은 {SLOTS}개까지입니다: {len(logs)}개")
     out = MatchTruth(title=title, rosters=analysis.rosters)
     for who, (video, log) in logs.items():
         out.players.append(PlayerTruth(

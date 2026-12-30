@@ -32,10 +32,10 @@ from .ultguess import UltModel
 
 FORMAT = 1
 MANIFEST = "manifest.json"
-Role = Literal["ult_reader", "hero_refs", "health_number", "charge_number", "bar_lag", "ult_guess", "ear", "skill_guess", "hero_table", "llm", "mmproj"]
+Role = Literal["ult_reader", "hero_refs", "health_number", "charge_number", "bar_lag", "ult_guess", "ear", "skill_guess", "skill_number", "hero_table", "llm", "mmproj"]
 NUMBERS: tuple[Role, ...] = ("health_number", "charge_number", "bar_lag")
-ALWAYS: tuple[Role, ...] = (*NUMBERS, "ult_guess", "ear", "skill_guess")
-"""화면 숫자 판독기, 스킬 소리 듣기, 적 궁극기와 스킬 어림. 고를 것이 없으므로 있으면 늘 최근 것을 함께 넣는다."""
+ALWAYS: tuple[Role, ...] = (*NUMBERS, "ult_guess", "ear", "skill_guess", "skill_number")
+"""화면 숫자 판독기, 스킬 소리 듣기, 적 궁극기와 스킬 어림, 여러 시점을 합칠 때 쓰는 스킬 칸 숫자 판독기. 고를 것이 없으므로 있으면 늘 최근 것을 함께 넣는다."""
 NAMES: dict[str, str] = {
     "ult_reader": "ult.onnx",
     "hero_refs": "hero_refs.npz",
@@ -45,6 +45,7 @@ NAMES: dict[str, str] = {
     "ult_guess": "ult_guess.json",
     "ear": "ear.onnx",
     "skill_guess": "skill_guess.json",
+    "skill_number": "skill_numbers.onnx",
     "hero_table": "heroes.json",
     "llm": "commentary.gguf",
     "mmproj": "mmproj.gguf",
@@ -58,6 +59,7 @@ ROLE_LABEL = {
     "ult_guess": "적 궁극기 어림",
     "ear": "스킬 소리 듣기",
     "skill_guess": "적 스킬 어림",
+    "skill_number": "스킬 칸 숫자 읽기",
     "hero_table": "영웅 자료표",
     "llm": "해설 모델",
     "mmproj": "해설 모델의 이미지 입력",

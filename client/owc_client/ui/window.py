@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from owc_core.match import videos_in
 from owc_core.package import MANIFEST
 from owc_core.schema import AnalysisResult
 from owc_core.ui import theme
@@ -309,19 +310,19 @@ class Window(QMainWindow):
             QTimer.singleShot(0, lambda: self.take(paths))
 
     def take(self, paths: list[Path]) -> None:
-        """놓은 것이 패키지 폴더면 모델로 가져오고, 파일이면 영상으로 연다."""
+        """놓은 것이 패키지 폴더면 모델로 가져오고, 영상 하나면 열고, 여러 시점이 든 폴더나 여러 영상이면 한 경기로 합친다."""
         first = paths[0]
         if first.is_dir():
             if (first / MANIFEST).is_file():
                 self.tabs.setCurrentIndex(MODELS)
                 self.model_page.bring(first)
-            else:
-                self.say("폴더는 모델 패키지만 받을 수 있습니다. 영상은 파일로 놓아 주세요")
-            return
+                return
+            paths = videos_in(first)
+            if not paths:
+                self.say(f"{first.name} 폴더에 영상이 없습니다")
+                return
         self.tabs.setCurrentIndex(HOME)
-        self.home.open_path(first)
-        if len(paths) > 1:
-            self.say(f"한 번에 하나씩 엽니다. {first.name}부터 엽니다")
+        self.home.open_paths(paths)
 
     # ------------------------------------------------------------ 끝내기
 

@@ -597,8 +597,8 @@ class AnalysisResult(Base):
     """무기 충전량. 그 선수의 1인칭 화면에서만 읽을 수 있다."""
     heard: list[Heard] | None = None
     """소리로 들린 스킬. 1인칭 모델이 적의 스킬을 어림할 때 쓴다. 소리를 듣지 않은 결과는 None."""
-    povs: int | None = Field(None, ge=1, le=SLOTS)
-    """여러 선수의 시점을 합쳐 만든 결과면 그 수. 스킬과 특전은 추론이 아니라 화면에서 읽은 값이다."""
+    povs: int | None = Field(None, ge=1)
+    """여러 선수의 시점을 합쳐 만든 결과면 그 수. 선수가 바뀐 경기면 열보다 많다. 스킬과 특전은 추론이 아니라 화면에서 읽은 값이다."""
     statuses: list[StatusSpan] | None = None
     """기절, 수면, 치유 차단. 시작한 순서대로다. 이것을 읽지 않던 때의 결과는 None."""
     killers_known: int | None = Field(None, ge=0)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+from owc_core.match import Match, videos_in
 from owc_core.schema import AnalysisResult
 from owc_core.ui import theme
 from owc_core.ui.icons import wear
@@ -14,7 +15,7 @@ from PySide6.QtGui import QAction, QColor, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QFileDialog, QFrame, QHBoxLayout, QMenu, QProgressBar, QStackedWidget, QVBoxLayout, QWidget
 
 from ..describe import pretty
-from ..jobs import Eta, Opened, analyze_video, left_text, load_saved, open_video
+from ..jobs import Eta, Opened, analyze_video, analyze_views, left_text, load_saved, open_video, open_views
 from ..library import Entry, Library
 from ..models import METRIC_LABEL, Models, few_heroes, holds
 from ..thumbs import Thumbs
@@ -78,7 +79,7 @@ class HomePage(QWidget):
         self.opening = None
         self.analysis = None
         self.progress = 0.0
-        self._video: Path | None = None
+        self._videos: list[Path] = []
         self._eta = Eta()
         self.thumbs = Thumbs(self)
         self.thumbs.ready.connect(lambda _fp: self.recent.viewport().update())
@@ -133,9 +134,16 @@ class HomePage(QWidget):
         self.pick_button.clicked.connect(self.pick)
         words.addStretch(1)
         words.addWidget(label("녹화 영상을 여기에 끌어다 놓으세요", "big", wrap=True))
-        words.addWidget(label("관전이나 리플레이를 녹화한 영상이면 됩니다. 세로 720 이상이어야 합니다.", "muted", wrap=True))
+        words.addWidget(label("한 경기를 선수마다 녹화한 영상들은 폴더째 놓으면 저절로 하나로 합칩니다. 세로 720 이상이어야 합니다.", "muted", wrap=True))
         words.addSpacing(8)
-        words.addWidget(self.pick_button, 0, Qt.AlignmentFlag.AlignLeft)
+        self.folder_button = button("여러 시점 폴더…", "quiet")
+        self.folder_button.clicked.connect(self.pick_folder)
+        picks = QHBoxLayout()
+        picks.setSpacing(8)
+        picks.addWidget(self.pick_button)
+        picks.addWidget(self.folder_button)
+        picks.addStretch(1)
+        words.addLayout(picks)
         words.addStretch(1)
         lay.addWidget(Glyph("clapperboard", 72))
         lay.addLayout(words, 1)
@@ -183,7 +191,7 @@ class HomePage(QWidget):
         self.why = label(wrap=True)
         self.why.setAlignment(Qt.AlignmentFlag.AlignTop)
         retry, shut = button("다시 해 보기", icon="rotate-cw"), button("닫기", "quiet")
-        retry.clicked.connect(lambda: self.open_path(self._video))
+        retry.clicked.connect(lambda: self.open_paths(self._videos))
         shut.clicked.connect(lambda: self.stack.setCurrentIndex(0))
         row = QHBoxLayout()
         row.addWidget(retry)
@@ -336,9 +344,39 @@ class HomePage(QWidget):
 
     def pick(self) -> None:
         s = self.models.settings
-        got, _ = QFileDialog.getOpenFileName(self, "영상 고르기", s.folder("video"), VIDEOS)
+        got, _ = QFileDialog.getOpenFileNames(self, "영상 고르기", s.folder("video"), VIDEOS)
         if got:
-            self.open_path(Path(got))
+            self.open_paths([Path(x) for x in got])
+
+    def pick_folder(self) -> None:
+        got = QFileDialog.getExistingDirectory(self, "한 경기의 여러 시점이 든 폴더 고르기", self.models.settings.folder("video"))
+        if got and (found := videos_in(Path(got))):
+            self.open_paths(found)
+        elif got:
+            self.message.emit(f"{Path(got).name} 폴더에 영상이 없습니다")
+
+    def open_paths(self, paths: list[Path]) -> None:
+        """하나면 그 영상을 열고, 여럿이면 한 경기의 여러 시점으로 보고 합친다."""
+        if len(paths) == 1:
+            self.open_path(paths[0])
+        elif paths and not self.opening:
+            self.models.settings.remember("video", paths[0].parent)
+            self.message.emit(f"영상 {len(paths)}개를 확인하는 중")
+            self.opening = run(
+                self, open_views(paths, self.library), done=lambda got: self._views_ready(paths, got), failed=lambda why: self._fail(paths[0], why, paths),
+            )
+
+    def _views_ready(self, paths: list[Path], got: list[Opened]) -> None:
+        self.opening = None
+        done = [x.result for x in got if x.result]
+        # 다른 경기거나 겹쳐서 빠지는 영상이 있을 수 있다. 결과에 적힌 시점의 수만큼 있으면 이미 합친 것이다
+        if done and len(done) >= max(2, *(r.povs for r in done)):
+            for x in got:
+                if x.result:
+                    self.library.touch(x.info)
+            self._show(done[0], Path(done[0].video.path))
+        else:
+            self.join(paths)
 
     def open_path(self, path: Path) -> None:
         """영상을 연다. 이미 분석했으면 바로 보여주고, 아니면 분석을 시작한다."""
@@ -399,15 +437,15 @@ class HomePage(QWidget):
         self.refresh()
         self.opened.emit(r, video, fresh)
 
-    def _fail(self, path: Path, why: str) -> None:
+    def _fail(self, path: Path, why: str, paths: list[Path] | None = None) -> None:
         self.opening = None
         self.message.emit("")
         self.refresh()
         if self.analysis:
             self.message.emit(why.replace("\n", " "))  # 진행 화면을 가리지 않는다
             return
-        self._video = path
-        self.bad_name.setText(path.name)
+        self._videos = paths or [path]
+        self.bad_name.setText(path.name if len(self._videos) == 1 else f"{path.parent.name} (영상 {len(self._videos)}개)")
         self.why.setText(why)
         self.stack.setCurrentIndex(2)
 
@@ -421,7 +459,7 @@ class HomePage(QWidget):
             self._fail(path, f"고른 모델 {self.models.lost}을 쓸 수 없습니다. 모델 화면에서 다른 버전을 고른 뒤 다시 해 주세요.")
             return
         pkg = self.models.current
-        self._video, self._eta, self.progress = path, Eta(), 0.0
+        self._videos, self._eta, self.progress = [path], Eta(), 0.0
         self.name.setText(f"{pretty(path.name)} 분석 중")
         self.about.setText((
             "분석하는 동안 다른 영상을 봐도 됩니다." if pkg.path("hero_refs") else "이 모델에는 영웅 인식 자료가 없어 영웅 이름이 비게 됩니다."
@@ -435,6 +473,41 @@ class HomePage(QWidget):
         )
         self.message.emit("")
         self.changed.emit()
+
+    def join(self, paths: list[Path]) -> None:
+        """여러 시점을 한 경기로 합친다."""
+        if self.analysis:
+            self.message.emit("지금 분석하고 있는 영상이 있습니다. 끝나면 다시 열어 주세요")
+            return
+        if self.models.lost:
+            self._fail(paths[0], f"고른 모델 {self.models.lost}을 쓸 수 없습니다. 모델 화면에서 다른 버전을 고른 뒤 다시 해 주세요.", paths)
+            return
+        self._videos, self._eta, self.progress = paths, Eta(), 0.0
+        self.name.setText(f"{paths[0].parent.name} · 영상 {len(paths)}개 합치는 중")
+        self.about.setText("누구의 시점인지와 시간 차이는 저절로 맞춥니다. 오래 걸리지만 그만둬도 다음에 이어서 합니다.")
+        self.cancel_button.setEnabled(True)
+        self._progress(0.0, "준비하는 중")
+        self.stack.setCurrentIndex(1)
+        self.analysis = run(
+            self, analyze_views(paths, self.models.current, self.models.part("skill_number")), done=lambda m: self._joined(m, paths),
+            failed=lambda why: self._ended(paths[0], why, paths), cancelled=lambda: self._ended(paths[0], ""), progress=self._progress,
+        )
+        self.message.emit("")
+        self.changed.emit()
+
+    def _joined(self, m: Match, paths: list[Path]) -> None:
+        results = [m.results[str(p)] for p in paths if str(p) in m.results]
+        first = results[0]
+        first.notes += [f"{Path(p).name}: 뺐습니다. {why}" for p, why in m.left_out.items()]
+        try:
+            for r in reversed(results):
+                self.library.save_new(r)
+        except OSError:
+            self._ended(paths[0], "분석은 끝났지만 결과를 저장하지 못했습니다. 디스크 여유 공간과 자료 폴더의 권한을 확인해 주세요.", paths)
+            return
+        self._ended(paths[0], "")
+        self._show(first, Path(first.video.path), fresh=True)
+        self.message.emit(f"{len(results)}명의 시점을 합쳤습니다" + (f". 영상 {len(m.left_out)}개는 뺐습니다" if m.left_out else ""))
 
     def _progress(self, x: float, step: str) -> None:
         self.progress = x
@@ -453,12 +526,12 @@ class HomePage(QWidget):
         self._ended(path, "")
         self._show(r, path, fresh=True)
 
-    def _ended(self, path: Path, why: str) -> None:
+    def _ended(self, path: Path, why: str, paths: list[Path] | None = None) -> None:
         self.analysis = None
         self.stack.setCurrentIndex(0)
         self.refresh()
         if why:
-            self._fail(path, why)
+            self._fail(path, why, paths)
         self.changed.emit()
 
     def cancel(self) -> None:

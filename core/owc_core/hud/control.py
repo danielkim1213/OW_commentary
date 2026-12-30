@@ -17,6 +17,7 @@ import numpy as np
 from ..schema import Side
 from .digits import digit_scores, pick_digit
 from .layout import HudFit
+from .tint import whiten
 
 SCORE_L, PCT_L, PCT_R, SCORE_R = (747, 50), (803, 98), (1018, 98), (1122, 50)
 """플래시포인트: 기준 화면에서 칸의 왼쪽 끝과 너비."""
@@ -79,7 +80,9 @@ def read_control(frame: np.ndarray, fit: HudFit, ocr, blue: Side = Side.LEFT) ->
     # 작은 0%는 못 읽을 때가 많다. 두 점수가 제자리에 있으면 점수판이 맞다
     if pct == (None, None) and None in score:
         return None
-    a, b = _fill(cells[1]) == colors[0], _fill(cells[2]) == colors[1]
+    # 대회에 따라 파랑과 빨강이 아닌 색을 쓴다. 그때는 점수 칸까지 같은 색으로 채워져 있어야 믿는다
+    f = [_fill(c) for c in cells]
+    a, b = f[1] == colors[0] or f[1] and f[1] == f[0], f[2] == colors[1] or f[2] and f[2] == f[3]
     owner = Side.LEFT if a and not b else Side.RIGHT if b and not a else None
     opens = None
     if owner is None and TIMER_Y <= y < NARROW_OVERTIME_Y:
@@ -122,13 +125,15 @@ def _fill(cell: np.ndarray) -> str | None:
         return "blue"
     if r >= 130 and r - b >= 50 and r - g >= 60:
         return "red"
-    return None
+    return "white" if min(b, g, r) >= 165 else None
 
 
 def _text(ocr, cell: np.ndarray) -> str:
     """숫자 하나만 있으면 OCR이 자주 놓친다. 같은 그림을 세 번 이어 붙이면 잘 읽는다."""
     # 채워진 칸은 흰 글자라 가장 어두운 채널에서, 어두운 칸은 팀 색 글자라 가장 밝은 채널에서 뚜렷하다
-    c = cell.min(axis=2) if _fill(cell) else cell.max(axis=2)
+    fill = _fill(cell)
+    turned = whiten(cell) if fill else None
+    c = turned.min(axis=2) if turned is not None else cell.min(axis=2) if fill else cell.max(axis=2)
     c = cv2.resize(c.astype(np.float32), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
     lo, hi = np.percentile(c, 40), np.percentile(c, 99.3)
     if hi - lo < 30:

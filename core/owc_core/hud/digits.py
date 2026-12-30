@@ -11,6 +11,8 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
+from .tint import whiten
+
 SCORE_MIN, LEAD_MIN = 0.60, 0.04
 """실제 화면에서 맞게 읽은 숫자는 99%가 0.73을 넘었고, 숫자가 없는 칸은 0.56을 넘지 못했다."""
 _W, _H = 44, 48
@@ -59,7 +61,9 @@ def digit_scores(cell: np.ndarray, blue: bool) -> list[float]:
     f = cv2.copyMakeBorder(cell, 4, 4, 4, 4, cv2.BORDER_REPLICATE).astype(np.float32)
     b, g, r = f[..., 0], f[..., 1], f[..., 2]
     # 거점을 차지한 팀의 칸은 흰 글자, 아닌 팀은 팀 색 글자다. 배경에 따라 잘 보이는 쪽이 다르다
-    looks = (f.min(axis=2), f.max(axis=2), b - r if blue else r - (b + g) / 2)
+    looks = [f.min(axis=2), f.max(axis=2), b - r if blue else r - (b + g) / 2]
+    if (w := whiten(f)) is not None:
+        looks.append(w.astype(np.float32).min(axis=2))
     dy, dx = (f.shape[0] - _H) // 2, (f.shape[1] - _W) // 2
     if min(dy, dx) < 0:
         return [0.0] * 4
@@ -113,13 +117,25 @@ def unframe(img: np.ndarray) -> np.ndarray:
 
 
 WIDE_MIN, WIDE_LEAD = 0.75, 0.06
+TURNED_MIN, TURNED_LEAD = 0.80, 0.10
+"""색을 바꿔 읽은 것은 칸의 테두리가 1처럼 남을 수 있어 더 뚜렷해야 믿는다."""
 WIDE = 10
 """화물 점수판은 가운데 문구의 길이에 따라 양옆으로 몇 화소씩 밀린다. 칸의 양옆으로 이만큼 더 넓게 찾는다 (기준 화소)."""
 
 
 def find_digit(strip: np.ndarray) -> int | None:
-    """점수 칸을 양옆으로 WIDE만큼 더 넓게 자른 것(기준 크기의 2배)에서 0~3을 찾는다. 글자는 팀에 상관없이 희다."""
+    """점수 칸을 양옆으로 WIDE만큼 더 넓게 자른 것(기준 크기의 2배)에서 0~3을 찾는다. 글자는 팀에 상관없이 희다. 희지 않으면 바꿔서 본다."""
+    got = _find(strip)
+    if got is None:
+        h, w = strip.shape[:2]
+        cell = strip[:, 2 * WIDE : w - 2 * WIDE]
+        turned = whiten(strip, np.median(cell.reshape(-1, 3), axis=0))
+        got = _find(turned, TURNED_MIN, TURNED_LEAD) if turned is not None else None
+    return got
+
+
+def _find(strip: np.ndarray, least: float = WIDE_MIN, lead: float = WIDE_LEAD) -> int | None:
     a = unframe(strip).astype(np.float32).min(axis=2)
     best = [max(float(cv2.matchTemplate(a, t, cv2.TM_CCOEFF_NORMED).max()) for t in pair) for pair in zip(_shapes(), _thin_shapes())]
     order = np.argsort(best)[::-1]
-    return int(order[0]) if best[order[0]] >= WIDE_MIN and best[order[0]] - best[order[1]] >= WIDE_LEAD else None
+    return int(order[0]) if best[order[0]] >= least and best[order[0]] - best[order[1]] >= lead else None
